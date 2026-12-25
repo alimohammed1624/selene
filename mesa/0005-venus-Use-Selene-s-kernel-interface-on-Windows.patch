@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene contributors <selene@example.invalid>
+Date: Fri, 25 Dec 2026 12:44:12 +0530
+Subject: [PATCH 5/7] venus: Use Selene's kernel interface on Windows
+
+Include Selene's own interface header, which its build script copies into
+src/virtio/virtio-gpu, and refuse adapters that do not identify themselves
+as Selene with the same ABI version.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/virtio/virtio-gpu/.gitignore              |  2 ++
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 13 ++++++++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+ create mode 100644 src/virtio/virtio-gpu/.gitignore
+
+diff --git a/src/virtio/virtio-gpu/.gitignore b/src/virtio/virtio-gpu/.gitignore
+new file mode 100644
+index 0000000..9876b48
+--- /dev/null
++++ b/src/virtio/virtio-gpu/.gitignore
+@@ -0,0 +1,2 @@
++# copied from Selene by scripts/build-mesa.sh
++selene_wddm.h
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index 71a41d5..0909769 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -17,7 +17,7 @@
+ #include "util/sparse_array.h"
+ 
+ #include "virtio/virtio-gpu/venus_hw.h"
+-#include "virtio/virtio-gpu/virtio_wddm_uapi.h"
++#include "virtio/virtio-gpu/selene_wddm.h"
+ 
+ #include "wddm.h"
+ 
+@@ -844,6 +844,17 @@ virtgpu_open(struct virtgpu *gpu)
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
++   /* other drivers can bind to the same PCI ID */
++   if (adapter_info.tag != SELENE_WDDM_ADAPTER_INFO_TAG ||
++       adapter_info.abi_version != SELENE_WDDM_ABI_VERSION ||
++       adapter_info.struct_size < sizeof(adapter_info)) {
++      if (VN_DEBUG(INIT))
++         vn_log(gpu->instance, "not a Selene adapter, or a different ABI");
++      wddm_close_device(gpu->wddm);
++      gpu->wddm = NULL;
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++   }
++
+    if ((adapter_info.capset_mask & VIRTIO_WDDM_CAPSET_MASK_VENUS) == 0) {
+       if (VN_DEBUG(INIT))
+          vn_log(gpu->instance, "virtio-gpu adapter does not support Venus");

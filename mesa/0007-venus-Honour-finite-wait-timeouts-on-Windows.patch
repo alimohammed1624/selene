@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene contributors <selene@example.invalid>
+Date: Fri, 25 Dec 2026 12:44:12 +0530
+Subject: [PATCH 7/7] venus: Honour finite wait timeouts on Windows
+
+D3DKMTWaitForSynchronizationObjectFromCpu blocks until the fences signal
+unless it is given an event. The event was only created for infinite
+waits, so finite ones, including polls, never timed out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index cb45d28..cb2c492 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -534,7 +534,8 @@ virtgpu_wait(struct vn_renderer *renderer,
+    const int timeout = vn_timeout_to_poll_timeout(wait->timeout);
+    HANDLE async_event = NULL;
+ 
+-   if (timeout == -1) {
++   /* without an event, the kernel wait blocks until signaled */
++   if (timeout != -1) {
+       async_event = CreateEventA(NULL, true, false, NULL);
+       if (!async_event)
+          return VK_ERROR_OUT_OF_HOST_MEMORY;

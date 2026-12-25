@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene contributors <selene@example.invalid>
+Date: Fri, 25 Dec 2026 12:44:12 +0530
+Subject: [PATCH 6/7] venus: Avoid a variable-length array in a struct on
+ Windows
+
+Clang does not support this GNU extension. Use a fixed buffer, as
+virtgpu_submit_batch() does, and pass only the bytes in use.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index 0909769..cb45d28 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -127,7 +127,7 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
+    struct {
+       VIRTIO_WDDM_CreateResource resource;
+       VIRTIO_WDDM_CommandHeader hdr;
+-      uint8_t body[batch ? batch->cs_size : 0];
++      uint8_t body[MAX_COMMAND_SIZE];
+    } res_priv;
+    res_priv.resource.tag = VIRTIO_WDDM_CREATE_RESOURCE_TAG;
+ 
+@@ -137,7 +137,8 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
+       assert(batch->sync_count == 0);
+       assert(batch->cs_size <= MAX_COMMAND_SIZE);
+ 
+-      res_priv_size = sizeof(res_priv);
++      res_priv_size = sizeof(res_priv.resource) + sizeof(res_priv.hdr) +
++                      batch->cs_size;
+ 
+       res_priv.hdr.id = VIRTIO_WDDM_COMMAND_ID_SUBMIT;
+       res_priv.hdr.flags = VIRTIO_WDDM_COMMAND_FLAG_RING_IDX;

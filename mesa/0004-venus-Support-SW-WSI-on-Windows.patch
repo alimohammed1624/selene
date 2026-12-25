@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: anonymix007 <48598263+anonymix007@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:45:03 +0300
+Subject: [PATCH 4/7] venus: Support SW WSI on Windows
+
+---
+ src/virtio/vulkan/meson.build                 | 3 ++-
+ src/virtio/vulkan/vn_instance.c               | 4 +++-
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 2 ++
+ src/virtio/vulkan/vn_wsi.c                    | 3 ++-
+ 4 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index e515875..d6f31cd 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -148,7 +148,8 @@ if system_has_kms_drm
+ endif
+ 
+ if with_platform_wayland or with_platform_x11 or \
+-   (system_has_kms_drm and not with_platform_android)
++   (system_has_kms_drm and not with_platform_android) or \
++   with_platform_windows
+   libvn_files += files('vn_wsi.c')
+   vn_c_args += '-DVN_USE_WSI_PLATFORM'
+ endif
+diff --git a/src/virtio/vulkan/vn_instance.c b/src/virtio/vulkan/vn_instance.c
+index 3af0561..b6db597 100644
+--- a/src/virtio/vulkan/vn_instance.c
++++ b/src/virtio/vulkan/vn_instance.c
+@@ -56,7 +56,9 @@ static const struct vk_instance_extension_table
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+       .EXT_acquire_xlib_display = true,
+ #endif
+-#ifndef VK_USE_PLATFORM_WIN32_KHR
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++      .KHR_win32_surface = true,
++#else
+       .EXT_headless_surface = true,
+ #endif
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index 274dd59..71a41d5 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -968,6 +968,8 @@ virtgpu_init(struct virtgpu *gpu)
+    gpu->base.bo_ops.create_from_device_memory =
+       virtgpu_bo_create_from_device_memory;
+    gpu->base.bo_ops.destroy = virtgpu_bo_destroy;
++   gpu->base.bo_ops.export_sync_file =
++      vn_renderer_bo_export_sync_file_internal;
+    gpu->base.bo_ops.map = virtgpu_bo_map;
+    gpu->base.bo_ops.flush = virtgpu_bo_flush;
+    gpu->base.bo_ops.invalidate = virtgpu_bo_invalidate;
+diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
+index d0e312e..c6871fd 100644
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -28,6 +28,7 @@
+ #include "vn_instance.h"
+ #include "vn_physical_device.h"
+ #include "vn_queue.h"
++#include "vn_sync.h"
+ 
+ #ifndef DRM_FORMAT_MOD_LINEAR
+ #define DRM_FORMAT_MOD_LINEAR 0
+@@ -518,7 +519,7 @@ vn_wsi_sync_wait(struct vn_device *dev, int fd)
+       vn_wsi_chains_unlock(dev, queue->async_present.info, /*all=*/false);
+    }
+ 
+-   sync_wait(fd, -1);
++   vn_sync_wait(fd, -1);
+ 
+    if (queue) {
+       vn_wsi_chains_lock(dev, queue->async_present.info, /*all=*/false);
