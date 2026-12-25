@@ -34,7 +34,8 @@ Each gate must pass before work that depends on it.
    client mid-run five times. Mapping real GPU allocations is still untested.
 3. **WDDM load.** A render-only miniport starts and is enumerated, with working
    hardware queues. Startup and enumeration without a Direct3D user-mode
-   driver passed on Windows 11 25H2. *Unproven: hardware queues.*
+   driver and the hardware-queue NOP test **passed 2026-12-25** on Windows
+   11 25H2.
 4. **Scheduling.** See below.
 5. **Vulkan.** `vulkaninfo`, compute readback, then `vkcube`, with host GPU time
    attributed to the VM's render process.
@@ -79,7 +80,7 @@ password and listens on localhost unless the user chooses otherwise.
 Guest processes can send arbitrary Venus commands to the host decoder. Treat
 that decoder as a security boundary, and do not run untrusted guests.
 
-## Gate 3 status: WDDM load (in progress)
+## Gate 3 status: WDDM load and hardware queues (passed)
 
 **Startup and enumeration passed 2026-12-25** on Windows 11 25H2 (26200).
 Two consecutive runs of `scripts/vm/test-kmd.sh` restored `ready` and passed.
@@ -107,13 +108,115 @@ behind code 43. Distinct builds isolated the following requirements.
 - After two segment queries and a history buffer precision query, Windows
   checks for both `CalibrateGpuClock` and `SetStablePowerState`. The latter
   is a void callback and the virtual device has no clock controls.
-- The scheduler creates one system process, two system devices and a paging
-  context on node 0 (flags `SystemContext | VirtualAddressing`). Declining
+- With hardware scheduling disabled, Windows created one system process,
+  two system devices and a paging context on node 0 (flags
+  `SystemContext | VirtualAddressing`). Declining
   that context alone reproduces "Paging context 0 creation failed". Windows
   then polls node and adapter performance data (queries 24 and 25).
 
-Only system objects have driver handles. Hardware queues, GPU work and fence
-completion remain unimplemented, so Gate 3 is still open.
+### Hardware queues on Windows 11 25H2
+
+**Hardware queues work on this render-only WDDM 2.9 adapter.** The global
+setting and the effective per-adapter feature are distinct. At StartDevice
+call `DxgkCbQueryFeatureSupport(DXGK_FEATURE_HWSCH)`. Selene has no software
+submission path, so it requires `DXGK_FEATURE_SUPPORT_ALWAYS_ON`. It checks
+the returned `Enabled` bit before advertising `ContextSchedulingSupported`
+on node 0. There is no registry change in the driver or INF.
+
+After each change to `GraphicsDrivers\HwSchMode` we rebooted the guest,
+logged the callback result and checked `KMTQAITYPE_WDDM_2_9_CAPS` on
+adapters that started.
+
+| Driver support | Off (1) | On (2) |
+|---|---|---|
+| ALWAYS_ON (3) | Enabled, 1,000 passed | Enabled, 1,000 passed |
+| STABLE (2) | OS refused enablement, driver declined startup | Enabled, 1,000 passed |
+| EXPERIMENTAL (1) | Disabled, virtual context failed | Disabled, virtual context failed |
+
+With the setting absent in `ready`, ALWAYS_ON also worked. ETW 494 identified
+both checks. Advertising node context scheduling without OS permission
+caused code 43. With the bit clear, Windows failed `CreateContextVirtual`
+with 0xc0000001 before entering the KMD ("Context passes HwQueueSupported
+flag set, but GPU node doesn't support context scheduling").
+
+**Observed callback path.** Windows used `CreateContext` for both the paging
+context (flags 0x15) and the Vulkan client (0x14), then `CreateHwQueue`.
+The system queue exists before the first client. The process, device,
+context and queue each have a KMD handle and matching destroy callback.
+Startup needed paging process VA initialization. Declining
+`BuildPagingBuffer` caused 0x10e/0xb with STATUS_NOT_SUPPORTED in an early
+build. For this CPU-only engine, page table updates (11), TLB flushes (12)
+and `SetRootPageTable` require no hardware action. No command can use a GPU VA.
+
+The context must reserve private bytes in `DmaBufferPrivateDataSize`.
+ETW 494 reported that 8 bytes exceeded the original limit of 0.
+`ValidateSubmitCommand` ran at PASSIVE_LEVEL before queueing. Returning
+an error only from
+`SubmitCommandToHwQueue` let the thunk return success even though the driver
+accepted zero commands. With validation, flipping one bit returned
+STATUS_INVALID_USER_BUFFER (0xc00000e8). Both callbacks check the exact
+eight-byte test NOP, command length and zero GPU VA. No private buffer
+pointer survives submission.
+
+**Completion.** Selene sets `RingBufferFenceRelease` and advertises a limit of
+64 in-flight buffers. The test submits eight at a time. Submission ran at
+DISPATCH_LEVEL (IRQL 2). Every accepted command is identical and the IDs
+are consecutive from one, so the pending range represents the entire FIFO.
+A timer DPC at IRQL 2 retires each NOP in order with `InterlockedExchange64`
+on the **submit** callback's `HwQueueProgressFenceCpuVa`. The creation-time
+CPU mapping is documented as read-only. See Microsoft's
+[submit arguments](https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandtohwqueue).
+
+After publishing the values, use `DxgkCbSynchronizeExecution` to call
+`DxgkCbNotifyInterrupt(DXGK_INTERRUPT_MONITORED_FENCE_SIGNALED)` for node
+and engine 0 and `DxgkCbQueueDpc` at DIRQL (observed 5 and 9 across boots).
+The miniport DPC calls `DxgkCbNotifyDpc` at IRQL 2. A control build without
+the interrupt and DPC notifications timed out after 500 ms waiting for 1,
+even with 1 visible in the CPU mapping. The eight-command control likewise
+timed out with 8 visible. Dxgkrnl handled the queued NoGPUAccess monitored
+fence signal. The passing build left `SignalMonitoredFence`, the separate
+HwContext create/destroy pair, switch/update, priority, scheduling log,
+suspend/resume context and present-to-queue callbacks NULL. This is evidence
+for this path only.
+
+**Recovery and repeatability.** To reproduce on the disposable VM, set
+`SELENE_VM` as for the other VM tests. Each `test-kmd.sh` below restores
+`ready` and discards subsequent guest changes.
+
+```sh
+STALL_ONCE=1 scripts/build-kmd.sh
+scripts/vm/test-kmd.sh
+scripts/vm/test-hwqueue.sh --stall-once
+scripts/build-kmd.sh
+scripts/vm/test-kmd.sh
+scripts/vm/test-hwqueue.sh
+```
+
+The fault build withholds the first batch once, with no extra command and
+no timeout policy change. With a single NOP Windows called
+`QueryDependentEngineGroup`, `CollectDbgInfo` (declined), `ResetHwEngine`
+(IRQL 0) and `ResumeHwEngine`. During reset `DxgkCbInvalidateHwContext`
+accepted the original OS context handle. Windows woke the waiter with
+UINT64_MAX (device loss). Driver counters showed one submitted and zero
+completed. A fresh process in the same SSH session completed 1,000 with
+eight outstanding, without a bugcheck.
+
+On 2026-12-25 both builds passed `test-kmd.sh` from separate restores
+of `ready`. The unsigned driver SHA-256 prefixes were `27267256bb05`
+(fault) and `0d0d761767a4` (normal). The normal build passed 1,000
+ordered progress waits and 125 queued monitored fence waits with a peak
+of eight pending in both the client and driver. After each of ten forced
+exits the live counts returned to one process, two devices, one context
+and one queue. Six of those queues still had eight pending at destruction.
+Another 1,000 passed after the kills.
+
+*Open:* the test client sometimes takes seconds to finish its first batch
+(19.5, 2.0 and 0.7 s in three tries). Exit after a kill takes under 0.1 s.
+
+This proves the OS queue path for the test NOP only. Real GPU work, memory
+translation, allocation, concurrent GPU contexts and the gate 4 ring
+scheduling problem remain open. A real backend must retire work only after
+the host has finished it.
 
 ## Building Windows drivers with lld: lessons
 

@@ -43,6 +43,7 @@ GPU your Linux desktop is using.
 | Building Windows drivers on Linux | ✅ They load in Windows 11 25H2 |
 | Shared memory between Windows and the host | ✅ 12,000 checked round trips, using a separate test driver |
 | Windows display driver | 🚧 Accepted as a WDDM 2.9 adapter with no display outputs; can't run GPU work |
+| Sending work through Windows' GPU queues | ✅ 1,000 empty test commands complete in order, and Windows recovers from a stuck one |
 | Vulkan driver for Windows | 🚧 Mesa Venus builds, and loads under wine; not run in Windows yet |
 | Vulkan in Windows | 🚧 Next milestone: a spinning cube drawn by the host GPU |
 | DirectX, games and the Windows desktop | Planned |
@@ -166,12 +167,13 @@ qemu-img snapshot -c ready "$SELENE_VM/disk.qcow2"
 | Command | What it does |
 | --- | --- |
 | `scripts/vm/test-kmd.sh` | Installs the display driver and checks that Windows lists the adapter |
+| `scripts/vm/test-hwqueue.sh` | Tests the GPU queues; run it after `test-kmd.sh` |
 | `scripts/vm/test-probe.sh` | Runs the shared-memory test |
 | `scripts/vm/ssh.sh 'COMMAND'` | Runs a PowerShell command in the VM |
 | `scripts/vm/get-dump.sh` | Fetches and summarises the latest Windows crash dump |
 | `GPU=1 scripts/vm/run.sh` | Boots the VM with the virtual GPU attached |
 
-Both tests **discard everything changed in the VM** since the `ready` snapshot.
+`test-kmd.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
 Set `KEEP=1` to reuse the running VM instead.
 
 ## Roadmap
