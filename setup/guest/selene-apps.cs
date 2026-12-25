@@ -126,7 +126,8 @@ static class SeleneApps
 
     // --- What can be opened ------------------------------------------------
 
-    // The Start menu's own list: desktop programs and Store apps.
+    // The Start menu's own list: desktop programs and Store apps, without documents, web
+    // pages and Steam's shortcuts to games, which SteamGames lists.
     static IEnumerable<object> StartMenu()
     {
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
@@ -135,7 +136,7 @@ static class SeleneApps
             string name = item.Name, id = item.Path;
             if (id == "Microsoft.Windows.Shell.RunDialog") continue;       // belongs to the taskbar and does nothing without it
             string target = (item.ExtendedProperty("System.Link.TargetParsingPath") as string) ?? "";
-            if (Regex.IsMatch(target, @"\.(txt|rtf|pdf|chm|html?|url|ini|xml)$|^https?:", RegexOptions.IgnoreCase) || id.StartsWith("http")) continue;
+            if (Regex.IsMatch(target, @"\.(txt|rtf|pdf|chm|html?|url|ini|xml)$|^(https?|steam):", RegexOptions.IgnoreCase) || id.StartsWith("http")) continue;
             if (Regex.IsMatch(name, @"^uninstall\b|\buninstall(er)?$", RegexOptions.IgnoreCase) || Regex.IsMatch(target, @"\\unins\d*\.exe$", RegexOptions.IgnoreCase)) continue;
             yield return new { id = "app:" + id, name, kind = id.Contains("!") ? "store" : "program", target, icon = Icon(@"shell:AppsFolder\" + id) };
         }

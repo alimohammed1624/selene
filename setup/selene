@@ -1112,6 +1112,9 @@ def connect(machine, options):
 
 
 def play(machine, options):
+    if options.app:
+        machine.require("ready")
+        look_once(machine)
     app = find_app(machine, options.app) if options.app else None
     if options.window:
         return play_window(machine, options)
@@ -1368,6 +1371,13 @@ def refresh_apps(machine):
             path.unlink()
 
 
+def look_once(machine):
+    """Ask Windows for its programs if nobody has yet."""
+    if not machine.path("apps.json").exists():
+        start_if_off(machine)
+        refresh_apps(machine)
+
+
 def apps(machine, options):
     machine.require("ready")
     if options.refresh or not (Output.json or machine.path("apps.json").exists()):
@@ -1413,6 +1423,7 @@ def open_in_session(machine, app, mode, process=None, patience=90):
 def open_app(machine, options):
     machine.require("ready")
     require_desktop()
+    look_once(machine)
     app = find_app(machine, options.app)
     game = app["kind"] == "game"
     # Steam starts games on the desktop where it runs itself.

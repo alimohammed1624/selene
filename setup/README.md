@@ -201,8 +201,8 @@ makes its own certificate and destroys the private key right after signing.
   hidden with one and with two screens, and FreeRDP 3.33. Other desktops are untested.
   With several screens, Windows programs ignore the scale of your desktop. FreeRDP
   must be the X11 version (`xfreerdp3`), which also works on Wayland desktops.
-- **Steam games** were found and prepared in a made-up library. No game was started
-  through a signed-in Steam from the Selene window yet.
+- **Steam games** were tested with one, the Black Myth: Wukong benchmark. Steam's own
+  questions, like which version to start, appear on the Windows desktop.
 - **Icons in Windows' notification area** don't show with single windows.
 - **If a program has trouble in its own window**, right-click it and choose
   **Open on the Windows Desktop**.
