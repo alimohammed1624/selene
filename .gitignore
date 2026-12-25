@@ -1,0 +1,11 @@
+/.toolchain/
+/build/
+/vm/
+*.sys
+*.pdb
+*.obj
+*.cer
+*.pfx
+*.key
+*.iso
+*.qcow2
