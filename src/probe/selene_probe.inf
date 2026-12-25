@@ -1,0 +1,49 @@
+; SPDX-License-Identifier: MIT
+; Test fixture. Binds to a modern virtio-gpu device.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = SeleneProbe
+ClassGuid   = {6C0B5E0E-6B1C-4C0E-9A55-53454C4E0002}
+Provider    = %Provider%
+DriverVer   = 12/25/2026,0.0.1.0
+CatalogFile = selene_probe.cat
+PnpLockdown = 1
+
+[ClassInstall32]
+AddReg = ClassReg
+[ClassReg]
+HKR,,,0,%ClassName%
+
+[DestinationDirs]
+DefaultDestDir = 13
+[SourceDisksNames]
+1 = %DiskName%
+[SourceDisksFiles]
+selene_probe.sys = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19041
+[Models.NTamd64.10.0...19041]
+%DeviceName% = Install,PCI\VEN_1AF4&DEV_1050
+
+[Install.NT]
+CopyFiles = Files
+[Files]
+selene_probe.sys
+[Install.NT.Services]
+AddService = SeleneProbe,2,Service
+[Service]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\selene_probe.sys
+[Install.NT.Wdf]
+KmdfService = SeleneProbe,Wdf
+[Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Provider   = "Selene"
+ClassName  = "Selene test devices"
+DiskName   = "Selene probe"
+DeviceName = "Selene transport probe"

@@ -8,10 +8,13 @@ GPU to the VM.
 | Piece | State |
 |---|---|
 | Venus on a stock QEMU 11.2 / virglrenderer 1.3 host | Works with a Linux guest on an AMD Radeon 8060S |
-| Building a Windows kernel driver from Linux | Compiles and links; not yet loaded in Windows |
-| virtio queue and virtio-gpu wire format | Unit-tested on Linux; not yet used by a driver |
+| Building Windows kernel drivers from Linux | Works; drivers load in Windows 11 25H2 |
+| Transport probe (test driver) | Passes in Windows: 12,000 host round trips through shared memory |
 | Windows display driver | Not started |
 | Vulkan, DirectX and desktop acceleration in Windows | Not started |
+| One-command setup with RDP, then Sunshine | Planned |
+
+See [docs/design.md](docs/design.md) for the plan and known problems.
 
 ## Clean-room policy
 
@@ -29,6 +32,7 @@ Needs clang, lld, llvm and the Microsoft WDK/SDK NuGet packages
 licence terms apply to those packages; they are not redistributed here.
 
     scripts/build-smoke.sh   # Windows kernel driver build check
+    scripts/build-probe.sh   # transport probe and its test (also needs llvm-mingw in .toolchain/llvm-mingw)
     scripts/test-unit.sh     # Linux-side unit tests
 
 ## Test VM
@@ -36,7 +40,8 @@ licence terms apply to those packages; they are not redistributed here.
     export SELENE_VM=/path/to/new/vm/dir
     scripts/vm/create.sh /path/to/windows11.iso
     INSTALL=1 scripts/vm/run.sh   # press a key at the CD prompt
-    scripts/vm/run.sh             # later boots
+    scripts/vm/run.sh             # later boots; GPU=1 adds the virtual GPU
+    scripts/vm/test-probe.sh      # needs a "ready" disk snapshot; discards later VM changes
 
 The VM enables test signing and disables Secure Boot. Use it only for testing.
 Creating it accepts the Windows licence terms on your behalf.
