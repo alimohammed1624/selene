@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: MIT
+// Rebuild after a change: glslc -O --target-env=vulkan1.1 -o tools/vkfill.spv tools/vkfill.comp
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0) writeonly buffer Words { uint words[]; };
+layout(push_constant) uniform Run { uint seed; };
+
+void main()
+{
+    // Every step is invertible, so different words get different values.
+    uint x = gl_GlobalInvocationID.x ^ seed;
+    x = (x ^ (x >> 16)) * 0x7feb352du;
+    x = (x ^ (x >> 15)) * 0x846ca68bu;
+    words[gl_GlobalInvocationID.x] = x ^ (x >> 16);
+}

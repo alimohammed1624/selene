@@ -200,6 +200,13 @@ impl<'m, T> Virtqueue<'m, T> {
         Ok(Some(Completion { cookie, written: written.min(writable) }))
     }
 
+    /// Take back requests the device will never answer, one per call. Only for
+    /// a device that has been reset; the queue is unusable from then on.
+    pub fn abandon(&mut self) -> Option<T> {
+        self.broken = true;
+        self.slots.iter_mut().find_map(|slot| slot.cookie.take())
+    }
+
     /// Every index on the free list is one we wrote, so it is always in range.
     fn next(&self, slot: u16) -> u16 {
         self.slots.get(usize::from(slot)).map_or(0, |s| s.next)
@@ -414,6 +421,18 @@ mod tests {
             device.set(used_offset(SIZE) + 1, index);
             assert_eq!(vq.pop(), Err(Broken), "id {id:#x} index {index}");
         }
+    }
+
+    #[test]
+    fn abandoning_returns_every_request_once() {
+        let (memory, mut slots) = (Memory::new(), slots());
+        let mut vq = Virtqueue::new(&mut slots, &memory.0, PA).unwrap();
+        for cookie in [5, 6, 7] {
+            vq.add(&segments(2), &segments(1), cookie).unwrap();
+        }
+        let mut left: Vec<u32> = std::iter::from_fn(|| vq.abandon()).collect();
+        left.sort_unstable();
+        assert_eq!((left, vq.pop()), (std::vec![5, 6, 7], Err(Broken)));
     }
 
     #[test]

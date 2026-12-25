@@ -17,6 +17,21 @@ name = "hwqueue"
 path = "hwqueue.rs"
 test = false
 
+[[bin]]
+name = "misuse"
+path = "misuse.rs"
+test = false
+
+# Needs the Vulkan headers, so scripts/build-vulkan-tools.sh builds it.
+[[bin]]
+name = "vkfill"
+path = "vkfill.rs"
+test = false
+required-features = ["vulkan"]
+
+[features]
+vulkan = []
+
 [dependencies]
 selene-core = { path = "../src/core" }
 

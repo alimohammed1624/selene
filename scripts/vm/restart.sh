@@ -11,5 +11,5 @@ if [[ -n $pid ]] && grep -qz selene-test "/proc/$pid/cmdline" 2>/dev/null; then
 fi
 "$here/run.sh"
 SECONDS=0
-while (( SECONDS < 55 )); do timeout 4 "$here/ssh.sh" 'exit 0' 2>/dev/null && { echo "VM up"; exit 0; }; sleep 1; done
+while (( SECONDS < 120 )); do timeout 4 "$here/ssh.sh" 'exit 0' 2>/dev/null && { echo "VM up"; exit 0; }; sleep 1; done
 echo "VM not reachable" >&2; exit 1

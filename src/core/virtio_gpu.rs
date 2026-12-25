@@ -82,6 +82,11 @@ wire! {
         capset_id: u32,
         version: u32,
     }
+    /// Answers GetCapset. Shorter if the host's capset is.
+    pub struct CapsetAnswer {
+        header: Header,
+        data: [u8; 160],
+    }
     pub struct ContextCreate {
         header: Header,
         name_len: u32,

@@ -25,6 +25,9 @@ unsafe extern "C" {
     pub fn D3DKMTSubmitSignalSyncObjectsToHwQueue(args: *const D3DKMT_SUBMITSIGNALSYNCOBJECTSTOHWQUEUE) -> NTSTATUS;
     pub fn D3DKMTCreateSynchronizationObject2(args: *mut D3DKMT_CREATESYNCHRONIZATIONOBJECT2) -> NTSTATUS;
     pub fn D3DKMTDestroySynchronizationObject(args: *const D3DKMT_DESTROYSYNCHRONIZATIONOBJECT) -> NTSTATUS;
+    pub fn D3DKMTEscape(args: *const D3DKMT_ESCAPE) -> NTSTATUS;
+    pub fn D3DKMTCreateAllocation(args: *mut D3DKMT_CREATEALLOCATION) -> NTSTATUS;
+    pub fn D3DKMTDestroyAllocation2(args: *const D3DKMT_DESTROYALLOCATION2) -> NTSTATUS;
     pub fn D3DKMTWaitForSynchronizationObjectFromCpu(
         args: *const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU,
     ) -> NTSTATUS;
@@ -36,6 +39,10 @@ unsafe extern "C" {
     fn GetProcAddress(module: HANDLE, name: *const c_char) -> *mut c_void;
     pub fn CreateEventW(security: *mut c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> HANDLE;
     pub fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+    pub fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protection: u32) -> *mut c_void;
+    pub fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
+    pub fn VirtualProtect(address: *mut c_void, size: usize, protection: u32, old: *mut u32) -> i32;
+    pub fn UnmapViewOfFile(address: *const c_void) -> i32;
 }
 
 /// Adapters found by the unfiltered D3DKMTEnumAdapters3 that Mesa's Windows

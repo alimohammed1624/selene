@@ -5,6 +5,8 @@ use crate::adapter::Adapter;
 use crate::ddk::*;
 use crate::log::{Status, log};
 use selene_core::queue::MAX_PENDING;
+use selene_core::wddm::{ABI_VERSION, ADAPTER_INFO_TAG, AdapterInfo, CAPSET_MASK_VENUS, NodeRange};
+use selene_core::wire::Wire;
 
 const VA_BITS: u32 = 39;
 const VA_LEVELS: u32 = 3;
@@ -78,6 +80,24 @@ fn segment() -> DXGK_SEGMENTDESCRIPTOR4 {
     segment
 }
 
+/// What Mesa asks before anything else.
+///
+/// # Safety
+/// As for `query`.
+unsafe fn adapter_info(q: &DXGKARG_QUERYADAPTERINFO) -> NTSTATUS {
+    let info = AdapterInfo {
+        tag: ADAPTER_INFO_TAG,
+        abi_version: ABI_VERSION,
+        struct_size: AdapterInfo::SIZE as u32,
+        // The adapter does not start without Venus.
+        capset_mask: CAPSET_MASK_VENUS,
+        graphics: NodeRange { start: 0, count: 1 },
+        reserved: [0; 4],
+    };
+    // SAFETY: the caller's promise is ours.
+    unsafe { reply(q, info) }
+}
+
 /// Windows asks twice: first for the count, then with room for that many.
 ///
 /// # Safety
@@ -122,6 +142,7 @@ pub unsafe fn query(adapter: &Adapter, q: &DXGKARG_QUERYADAPTERINFO) -> NTSTATUS
     // SAFETY: the caller's promise is the one both helpers need.
     let status = unsafe {
         match q.Type {
+            DXGKQAITYPE_UMDRIVERPRIVATE => adapter_info(q),
             DXGKQAITYPE_DRIVERCAPS => reply(q, driver_caps()),
             DXGKQAITYPE_WDDMDEVICECAPS => reply(q, DXGK_WDDMDEVICECAPS { WDDMVersion: DXGKDDI_WDDMv2_9 }),
             DXGKQAITYPE_PHYSICALADAPTERCAPS => reply(q, physical_adapter_caps(adapter)),

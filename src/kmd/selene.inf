@@ -15,6 +15,8 @@ DefaultDestDir = 13
 1 = %DiskName%
 [SourceDisksFiles]
 selene.sys = 1
+vulkan_virtio.dll = 1
+virtio_icd.x86_64.json = 1
 
 [Manufacturer]
 %Provider% = Models,NTamd64.10.0...19041
@@ -27,10 +29,20 @@ CopyFiles    = Files
 AddReg       = Registry
 [Files]
 selene.sys
+vulkan_virtio.dll
+virtio_icd.x86_64.json
 [Registry]
 ; No Direct3D user-mode driver yet: "<>" marks each slot as absent.
 HKR,,UserModeDriverName,0x00010000,"<>","<>","<>","<>"
 HKR,,InstalledDisplayDrivers,0x00010000,"selene"
+; Where the Vulkan loader looks for a display adapter's driver.
+HKR,,VulkanDriverName,0x00010000,%13%\virtio_icd.x86_64.json
+[Install.NT.HW]
+AddReg = Interrupts
+[Interrupts]
+HKR,"Interrupt Management",,0x00000010
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",,0x00000010
+HKR,"Interrupt Management\MessageSignaledInterruptProperties",MSISupported,0x00010001,1
 [Install.NT.Services]
 AddService = Selene,2,Service
 [Service]

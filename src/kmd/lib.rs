@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: MIT
-//! Render-only WDDM adapter with a CPU-only test queue. No GPU work yet.
+//! Render-only WDDM adapter that passes Venus commands to the host.
 //!
 //! | Module | What it holds |
 //! | --- | --- |
 //! | `ddi` | The callbacks Windows calls: raw arguments in, safe calls out |
-//! | `adapter` | One adapter: start, stop, what it can do, live object counts |
-//! | `caps` | Answers to Windows' capability queries |
+//! | `adapter` | One adapter: start, stop, calls to the host, live object counts |
+//! | `virtio` | The PCI device: finding, starting and resetting it |
+//! | `host` | Requests to the host and their answers |
 //! | `engine` | Hardware queues, completion and recovery from a timeout |
-//! | `os`, `log` | Pool memory, spin locks, timers and log lines |
+//! | `device` | A program's processes, devices and contexts |
+//! | `blob` | Allocations and their mappings into programs |
+//! | `caps` | Answers to Windows' capability queries |
+//! | `os`, `log` | Memory, locks, registers and log lines |
 //! | `ddk` | Generated Windows declarations |
+//!
+//! Locks, in the order they may be taken: `Device::host`, `Adapter::hardware`,
+//! the blob mappings, `Adapter::aperture`, `Adapter::engine`. Only the last is a
+//! spin lock; the others may be held while waiting for the host.
 #![no_std]
 
 mod adapter;
+mod blob;
 mod caps;
 mod ddi;
 mod ddk;
+mod device;
 mod engine;
+mod host;
 mod log;
 mod os;
+mod virtio;
 
 use ddk::*;
 

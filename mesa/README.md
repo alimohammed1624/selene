@@ -13,6 +13,7 @@ and builds `vulkan_virtio.dll` and its ICD manifest.
 | 0005 | Selene | Uses `include/selene_wddm.h` and refuses adapters that are not Selene's |
 | 0006 | Selene | Removes a variable-length array that clang rejects |
 | 0007 | Selene | Makes finite fence waits time out |
+| 0008 | Selene | Reports a lost device instead of success after Windows resets the GPU |
 
 [Merge request !47356](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47356)
 is by anonymix007 and is not merged. Patches 0001 to 0004 are unmodified and

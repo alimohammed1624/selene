@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene contributors <selene@example.invalid>
+Date: Fri, 25 Dec 2026 14:15:08 +0530
+Subject: [PATCH 8/8] venus: Report a lost device on Windows
+
+Windows wakes every waiter with the largest fence value when it resets the
+GPU or removes the device. The wait and the status queries took that for
+completion, so an application read results that were never produced.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index cb2c492..eae8a1c 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -175,6 +175,11 @@ virtgpu_allocate_blob(struct virtgpu *gpu,
+    return STATUS_SUCCESS;
+ }
+ 
++/* When Windows resets the GPU or removes the device, it wakes every waiter by
++ * setting the fences to this value. The work did not complete.
++ */
++#define WDDM_FENCE_DEVICE_LOST UINT64_MAX
++
+ static VkResult
+ virtgpu_sync_create(struct vn_renderer *renderer,
+                     uint64_t initial_val,
+@@ -242,7 +247,7 @@ virtgpu_sync_read(struct vn_renderer *renderer,
+ 
+    *val = p_atomic_read(sync->sync.value_map);
+ 
+-   return VK_SUCCESS;
++   return *val == WDDM_FENCE_DEVICE_LOST ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+ }
+ 
+ static VkResult
+@@ -563,6 +568,11 @@ virtgpu_wait(struct vn_renderer *renderer,
+    if (async_event)
+       res = sync_wait(async_event, timeout);
+ 
++   for (uint32_t i = 0; res == VK_SUCCESS && i < wait->sync_count; i++) {
++      uint64_t val;
++      res = virtgpu_sync_read(renderer, wait->syncs[i], &val);
++   }
++
+ end:
+    STACK_ARRAY_FINISH(sync_objects);
+    if (async_event)

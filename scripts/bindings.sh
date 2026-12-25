@@ -7,6 +7,8 @@ root=$(cd "$(dirname "$0")/.." && pwd); out=$root/build/bindings; mkdir -p "$out
 source "$root/scripts/rust-env.sh"
 kit=$root/.toolchain/kit; ver=10.0.28000.0; wdk=$kit/microsoft.windows.wdk.x64/c; sdk=$kit/microsoft.windows.sdk.cpp/c
 common=(--rust-target 1.85 --rust-edition 2024 --no-doc-comments --no-prepend-enum-name --with-derive-default)
+# Builds and lints can run side by side.
+exec 9> "$out/.lock"; flock 9
 # Leave unchanged files alone, so Cargo does not rebuild.
 update() { if cmp -s "$1.new" "$1"; then rm "$1.new"; else mv "$1.new" "$1"; fi; }
 
@@ -27,6 +29,11 @@ bindgen "$root/src/kmd/ddk.h" "${common[@]}" --use-core --clang-macro-fallback -
   --constified-enum-module _KWAIT_REASON --allowlist-type 'DXGK.*|DRIVER_INITIALIZATION_DATA|K(TIMER|DPC)|(DRIVER|DEVICE)_OBJECT|_DPFLTR_TYPE' \
   --allowlist-function 'DxgkInitialize|DbgPrintEx|ExAllocatePool2|ExFreePoolWithTag|KeBugCheckEx|KeGetCurrentIrql|KeQueryPerformanceCounter' \
   --allowlist-function 'KeAcquireSpinLockRaiseToDpc|KeReleaseSpinLock|KeInitialize(Timer|Dpc)|Ke(Set|Cancel)Timer|KeInsertQueueDpc|KeFlushQueuedDpcs' \
+  --allowlist-function 'Ke(InitializeEvent|SetEvent|WaitForSingleObject|DelayExecutionThread|EnterCriticalRegion|LeaveCriticalRegion|StackAttachProcess|UnstackDetachProcess)' \
+  --allowlist-function 'Ex(Acquire|Release)PushLockExclusiveEx|IoGetCurrentProcess|PsSetCreateProcessNotifyRoutine|RtlCmDecodeMemIoResource|IoFreeMdl' \
+  --allowlist-function 'Mm(GetPhysicalAddress|AllocateContiguousMemory|FreeContiguousMemory|MapIoSpaceEx|UnmapIoSpace|AllocateMdlForIoSpace|UnmapLockedPages)' \
+  --allowlist-type 'DEVICE_POWER_STATE|KAPC_STATE|KEVENT|CM_.*RESOURCE_(LIST|DESCRIPTOR)' --allowlist-var 'CmResourceType(Memory|MemoryLarge|Interrupt)|CM_RESOURCE_INTERRUPT_MESSAGE' \
+  --allowlist-var 'PCI_WHICHSPACE_CONFIG|STATUS_(TIMEOUT|DEVICE_.*|IO_TIMEOUT|INVALID_HANDLE|INVALID_DEVICE_STATE|QUOTA_EXCEEDED|ACCESS_DENIED|GRAPHICS_DRIVER_MISMATCH)|PAGE_(READWRITE|NOCACHE)|DISPLAY_ADAPTER_HW_ID|PowerDeviceD0|D3DDDI_ALLOCATIONPRIORITY_NORMAL' \
   --allowlist-var 'STATUS_(INSUFFICIENT_RESOURCES|NOT_SUPPORTED|INVALID_PARAMETER|BUFFER_TOO_SMALL|INVALID_USER_BUFFER)' \
   --allowlist-var 'DXGK.*|D3DKMDT_.*_PREEMPTION_.*|PAGE_SIZE|POOL_FLAG_NON_PAGED|DPFLTR_ERROR_LEVEL' \
   -o "$out/ddk.rs.new" -- --target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -nostdinc -Wno-everything \
@@ -45,6 +52,7 @@ bindgen "$root/tools/d3dkmt.h" "${common[@]}" \
   --allowlist-type 'D3DKMT_(ENUMADAPTERS3|QUERY_DEVICE_IDS|QUERYADAPTERINFO|CLOSEADAPTER|WDDM_2_9_CAPS|DRIVERVERSION)' \
   --allowlist-type 'D3DKMT_(CREATE(DEVICE|CONTEXTVIRTUAL|HWQUEUE|PAGINGQUEUE|SYNCHRONIZATIONOBJECT2)|DESTROY(DEVICE|CONTEXT|HWQUEUE|SYNCHRONIZATIONOBJECT))' \
   --allowlist-type 'D3DKMT_(SUBMITCOMMANDTOHWQUEUE|SUBMITSIGNALSYNCOBJECTSTOHWQUEUE|WAITFORSYNCHRONIZATIONOBJECTFROMCPU)|D3DDDI_DESTROYPAGINGQUEUE' \
+  --allowlist-type 'D3DKMT_(ESCAPE|CREATEALLOCATION|DESTROYALLOCATION2)|D3DDDI_ALLOCATIONINFO2' \
   -o "$out/d3dkmt.rs.new" -- --target=x86_64-w64-mingw32 -fms-extensions -isystem "$mingw/generic-w64-mingw32/include" \
   -idirafter "$sdk/Include/$ver/shared" -Wno-everything
 for name in ddk ddk_sizes d3dkmt; do update "$out/$name.rs"; done

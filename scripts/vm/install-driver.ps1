@@ -13,7 +13,12 @@ foreach ($store in 'Root', 'TrustedPublisher') { Run certutil -f -addstore $stor
 $pkg = "C:\selene\pkg\$Name"
 Remove-Item $pkg -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $pkg | Out-Null
-Copy-Item "C:\selene\$Name.sys", "C:\selene\$Name.inf" $pkg
+Copy-Item "C:\selene\$Name.inf" $pkg
+$section = ''
+foreach ($line in (Get-Content "C:\selene\$Name.inf")) {
+    if ($line -match '^\[(.+)\]') { $section = $Matches[1] }
+    elseif ($section -eq 'SourceDisksFiles' -and $line -match '^([^;=\s]+)\s*=') { Copy-Item "C:\selene\$($Matches[1])" $pkg }
+}
 Run C:\selene\signtool.exe sign /q /fd SHA256 /sm /s My /n 'Selene Test Signing' "$pkg\$Name.sys"
 Run C:\selene\Inf2Cat.exe "/driver:$pkg" /os:10_VB_X64
 Run C:\selene\signtool.exe sign /q /fd SHA256 /sm /s My /n 'Selene Test Signing' "$pkg\$Name.cat"

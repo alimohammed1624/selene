@@ -20,9 +20,15 @@
 </p>
 
 > [!IMPORTANT]
-> **Selene can't accelerate anything yet.** Windows accepts the driver as a
-> graphics adapter, but it can't run GPU work. There is nothing to install for
-> everyday use.
+> **Selene isn't ready for everyday use.** Small Vulkan programs run on the
+> host's GPU. DirectX, games and the Windows desktop don't use it yet, and there
+> is no installer.
+
+<p align="center">
+  <img src="docs/assets/vkcube-in-windows.webp" width="500" alt="The vkcube demo in a window on the Windows desktop, a grey cube with LunarG logos turning quickly">
+</p>
+
+<p align="center"><sub>vkcube in a Windows 11 VM, drawn by the Linux host's Radeon 8060S. Real speed: it draws thousands of frames a second, and the recording catches about 43 of them, so the motion looks jumpy.</sub></p>
 
 ## What it is
 
@@ -42,15 +48,32 @@ GPU your Linux desktop is using.
 | Sharing the GPU with a VM | ✅ A Linux guest sees the host's GPU through Venus |
 | Building Windows drivers on Linux | ✅ They load in Windows 11 25H2 |
 | Shared memory between Windows and the host | ✅ 12,000 checked round trips, using a separate test driver |
-| Windows display driver | 🚧 Accepted as a WDDM 2.9 adapter with no display outputs; can't run GPU work |
-| Sending work through Windows' GPU queues | ✅ 1,000 empty test commands complete in order, and Windows recovers from a stuck one |
-| Vulkan driver for Windows | 🚧 Mesa Venus builds, and loads under wine; not run in Windows yet |
-| Vulkan in Windows | 🚧 Next milestone: a spinning cube drawn by the host GPU |
+| Windows display driver | ✅ Accepted as a WDDM 2.9 adapter with no display outputs, and passes Vulkan work to the host |
+| Sending work through Windows' GPU queues | ✅ Commands complete in order, and Windows recovers when the host stops answering |
+| Vulkan in Windows | ✅ `vulkaninfo` lists the host's GPU, 1,000 compute runs give exact results, and vkcube draws in a window |
+| Larger Vulkan programs | Untested |
 | DirectX, games and the Windows desktop | Planned |
 | One-command setup with remote access | Planned |
 
 Tested on one machine: an AMD Radeon 8060S with Mesa 26.3, QEMU 11.2 and
 virglrenderer 1.3. NVIDIA and Intel are untested.
+
+<table>
+  <tr>
+    <td width="66%"><img src="docs/assets/vulkaninfo-in-windows.png" alt="A Windows console showing vulkaninfo with the device name Virtio-GPU Venus (AMD Radeon 8060S Graphics (RADV STRIX_HALO))"></td>
+    <td><img src="docs/assets/windows-device-status.png" alt="The Windows properties dialog of Selene Virtual GPU, saying that this device is working properly"></td>
+  </tr>
+  <tr>
+    <td><sub><code>vulkaninfo</code> in the VM names the host's Radeon 8060S.</sub></td>
+    <td><sub>Windows 11 with Selene's driver on the virtual GPU.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/assets/vkcube-in-windows.png" width="560" alt="One frame of vkcube in a window on the Windows 11 desktop"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>One frame of vkcube on the Windows desktop, drawn by the same Radeon 8060S.</sub></td>
+  </tr>
+</table>
 
 ## How it works
 
@@ -65,8 +88,8 @@ Windows VM     app  →  Mesa Venus (Vulkan)  →  Selene display driver
 Linux host     GPU  ←  host Vulkan driver  ←  QEMU + virglrenderer
 ```
 
-This is the target. Today the pieces exist separately: the shared-memory code
-runs in the test driver and isn't connected to the display driver yet.
+Windows draws the desktop itself with a basic display adapter. A Vulkan
+program's finished frames are copied into its window by the CPU.
 
 DirectX is planned on top of the same path, using
 [DXVK](https://github.com/doitsujin/dxvk) and
@@ -76,7 +99,7 @@ DirectX is planned on top of the same path, using
 | --- | --- |
 | `src/kmd` | The Windows display driver, in Rust |
 | `src/core` | The parts of the driver that make no Windows calls, in Rust, tested on Linux |
-| `src/probe` | The test driver that checks shared memory, and its test program, in C |
+| `src/probe` | An older test driver that checks shared memory alone, and its test program, in C |
 | `include` | The interface shared by the display driver and the Vulkan driver |
 | `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
 | `src/common` | The small C runtime both drivers use |
@@ -139,6 +162,7 @@ unset RUSTUP_HOME CARGO_HOME
 | --- | --- |
 | `scripts/build-kmd.sh` | Builds the display driver and its tools |
 | `scripts/build-mesa.sh` | Downloads, patches and builds the Vulkan driver (also needs git, meson, ninja and Python with mako) |
+| `scripts/build-vulkan-tools.sh` | Downloads and builds Khronos' Vulkan loader, `vulkaninfo` and vkcube for Windows, and our compute test (also needs git and CMake) |
 | `scripts/build-probe.sh` | Builds the shared-memory test driver and its test program |
 | `scripts/build-smoke.sh` | Builds a tiny driver, to check the toolchain |
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
@@ -186,29 +210,36 @@ qemu-img snapshot -c ready "$SELENE_VM/disk.qcow2"
 
 </details>
 
+The driver package includes the Vulkan driver, so run both `build-kmd.sh` and
+`build-mesa.sh` before these tests, and `build-vulkan-tools.sh` for the Vulkan ones.
+
 | Command | What it does |
 | --- | --- |
 | `scripts/vm/test-kmd.sh` | Installs the display driver and checks that Windows lists the adapter |
+| `scripts/vm/test-vulkan.sh` | Runs `vulkaninfo`, the compute test and vkcube, checks the host's GPU time, and kills programs in the middle of their work |
+| `scripts/vm/test-recovery.sh` | Tries invalid calls, a host that stops answering, and disabling the adapter; run it after `test-vulkan.sh` |
+| `scripts/vm/verifier.sh on` | Turns on Windows' Driver Verifier for the driver, until the VM is restored |
 | `scripts/vm/test-hwqueue.sh` | Tests the GPU queues; run it after `test-kmd.sh` |
 | `scripts/vm/test-probe.sh` | Runs the shared-memory test |
 | `scripts/vm/ssh.sh 'COMMAND'` | Runs a PowerShell command in the VM |
 | `scripts/vm/get-dump.sh` | Fetches and summarises the latest Windows crash dump |
 | `GPU=1 scripts/vm/run.sh` | Boots the VM with the virtual GPU attached |
 
-`test-kmd.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
+`test-kmd.sh`, `test-vulkan.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
 Set `KEEP=1` to reuse the running VM instead.
 
 ## Roadmap
 
-1. **Vulkan:** list the host GPU in Windows, then draw the cube.
-2. **DirectX and the desktop:** a display output, Direct3D and accelerated Windows.
-3. **Works out of the box:** one command turns your Windows ISO into a VM with the drivers and RDP ready. [Sunshine](https://github.com/LizardByte/Sunshine) streaming comes later, as an option.
+1. **DirectX and the desktop:** a display output, Direct3D and accelerated Windows.
+2. **Works out of the box:** one command turns your Windows ISO into a VM with the drivers and RDP ready. [Sunshine](https://github.com/LizardByte/Sunshine) streaming comes later, as an option.
 
 The [design notes](docs/design.md) cover the tests each step must pass.
 
 ## Known limits
 
 - **Windows can't fully control GPU work yet.** With Venus, a program can start work before Windows schedules it. That is fine for a demo, but must be solved before Selene can run the desktop.
+- **Showing frames costs CPU time.** Each one is copied into its window, and nothing waits for the display's refresh.
+- **A program may hang or crash if the GPU is reset or disabled.** Windows and other programs carry on.
 - **Drivers are test-signed.** Until Microsoft signs them, Windows needs test mode on and Secure Boot off.
 - **Games with anti-cheat may refuse to run**, because of the VM or test mode.
 

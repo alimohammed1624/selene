@@ -12,13 +12,15 @@ export RUSTFLAGS="--remap-path-prefix=$root/="
 build() { cargo build --manifest-path "$root/Cargo.toml" --locked --release "$@"; }
 build -p selene-kmd --target x86_64-pc-windows-msvc "${features[@]}"
 
-clang-cl --target=x86_64-pc-windows-msvc /nologo /c /kernel /GS- /W4 /WX /O2 /Z7 /X /std:c11 -fno-builtin \
-  /D_AMD64_ /D_WIN64 /DAMD64 /DNTDDI_VERSION=0x0A00000C /D_WIN32_WINNT=0x0A00 \
-  /imsvc "$wdk/Include/$ver/km/crt" /imsvc "$wdk/Include/$ver/km" /imsvc "$wdk/Include/$ver/shared" \
-  /imsvc "$sdk/Include/$ver/shared" "/Fo$out/krt.obj" -- "$root/src/common/krt.c"
+for source in common/krt kmd/map_user; do
+  clang-cl --target=x86_64-pc-windows-msvc /nologo /c /kernel /GS- /W4 /WX /O2 /Z7 /X /std:c11 -fno-builtin \
+    /D_AMD64_ /D_WIN64 /DAMD64 /DNTDDI_VERSION=0x0A00000C /D_WIN32_WINNT=0x0A00 \
+    /imsvc "$wdk/Include/$ver/km/crt" /imsvc "$wdk/Include/$ver/km" /imsvc "$wdk/Include/$ver/shared" \
+    /imsvc "$sdk/Include/$ver/shared" "/Fo$out/${source#*/}.obj" -- "$root/src/$source.c"
+done
 # krt first: its definitions must win over those in Rust's compiler_builtins and ntoskrnl.lib.
 lld-link /nologo /driver /tsaware:no /subsystem:native,10.00 /entry:DriverEntry /nodefaultlib /release /debug "/pdb:$out/selene.pdb" /pdbaltpath:selene.pdb \
-  /opt:ref "/map:$out/selene.map" "/libpath:$wdk/Lib/$ver/km/x64" "$out/krt.obj" "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/selene.lib" \
+  /opt:ref "/map:$out/selene.map" "/libpath:$wdk/Lib/$ver/km/x64" "$out/krt.obj" "$out/map_user.obj" "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/selene.lib" \
   displib.lib ntoskrnl.lib hal.lib "/out:$out/selene.sys"
 "$root/scripts/check-image.sh" "$out/selene.sys"
 for name in memcpy memset; do
@@ -28,5 +30,5 @@ cp "$root/src/kmd/selene.inf" "$out/"
 
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=$root/.toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 RUSTFLAGS+=" -Ctarget-feature=+crt-static -Cstrip=symbols" build -p selene-tools --target x86_64-pc-windows-gnullvm
-cp "$CARGO_TARGET_DIR"/x86_64-pc-windows-gnullvm/release/{adapters,hwqueue}.exe "$out/"
-ls -l "$out"/selene.sys "$out"/adapters.exe "$out"/hwqueue.exe
+cp "$CARGO_TARGET_DIR"/x86_64-pc-windows-gnullvm/release/{adapters,hwqueue,misuse}.exe "$out/"
+ls -l "$out"/selene.sys "$out"/*.exe

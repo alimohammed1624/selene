@@ -19,9 +19,9 @@ Rust one replaced it with the same behaviour and passes the same tests.
 
 | Crate | Runs on | What it holds |
 |---|---|---|
-| `selene-core` (`src/core`) | anywhere | Virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, command validation, queue counting |
-| `selene-kmd` (`src/kmd`) | Windows kernel | The callbacks, adapter, engine and thin wrappers for kernel services |
-| `selene-tools` (`tools`) | Windows | `adapters.exe` and `hwqueue.exe` |
+| `selene-core` (`src/core`) | anywhere | PCI capabilities, virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, checks on private data, queue counting, aperture pages |
+| `selene-kmd` (`src/kmd`) | Windows kernel | The callbacks, virtio device, requests to the host, hardware queues, blobs and thin wrappers for kernel services |
+| `selene-tools` (`tools`) | Windows | `adapters.exe`, `hwqueue.exe`, `misuse.exe` and `vkfill.exe` |
 
 - **`selene-core` forbids unsafe code** and makes no system calls, so its tests
   run on Linux. Put new logic there when it does not need Windows. Values from
@@ -36,8 +36,9 @@ Rust one replaced it with the same behaviour and passes the same tests.
 - **A panic is a bugcheck** with code `0x53454c4e` ("SELN"), and `get-dump.sh`
   prints the file and line. Clippy rejects unchecked arithmetic, indexing and
   unwrapping in the driver. Memory comes from `PoolBox`, which returns `None`
-  when there is none left. The current image contains no panic at all: the
-  linker dropped the handler as unreachable.
+  when there is none left.
+- **One C function** remains in the driver, `map_user.c`. Windows reports a
+  failed user mapping with an exception, which Rust cannot catch.
 - There are no third-party crates. `windows-drivers-rs` was not used: it builds
   on Windows with an installed WDK, and bindgen covers what we need.
 
@@ -64,9 +65,9 @@ Each gate must pass before work that depends on it.
    hardware queues. Startup and enumeration without a Direct3D user-mode
    driver and the hardware-queue NOP test **passed 2026-12-25** on Windows
    11 25H2.
-4. **Scheduling.** See below.
+4. **Scheduling.** See below. Still open, and accepted for the Vulkan milestone.
 5. **Vulkan.** `vulkaninfo`, compute readback, then `vkcube`, with host GPU time
-   attributed to the VM's render process.
+   attributed to the VM's render process. **Passed 2026-12-25** on AMD only.
 
 ## Known design problem: work that bypasses the scheduler
 
@@ -78,6 +79,17 @@ Acceptable for the first milestone; **not** for desktop use. Options to test
 at gate 4: the kernel driver publishes the ring tail only when Windows
 schedules the work, or an upstream-suitable admission check on the host.
 Selene must never report a fence as complete to hide a timeout.
+
+What gate 5 showed about it:
+
+- Windows sees fences, not drawing. vkcube made 6,023 submissions for 1,000
+  frames, and each only asks the host to signal once earlier ring commands are
+  done.
+- A lost queue does not stop the ring. After a timeout the host keeps running
+  what is in shared memory until the program's context is destroyed.
+- Mesa uses one hardware queue for each Vulkan instance, and Windows completes
+  a queue in order. The host has a timeline for each Vulkan queue, so work that
+  waits for something submitted later on another queue can look like a hang.
 
 ## Kernel interface
 
@@ -107,6 +119,15 @@ password and listens on localhost unless the user chooses otherwise.
 
 Guest processes can send arbitrary Venus commands to the host decoder. Treat
 that decoder as a security boundary, and do not run untrusted guests.
+
+- The driver bounds what one process holds: 64 contexts, 64 queues, 8,192
+  blobs, 64 GiB of blobs and three quarters of the aperture. It cannot bound
+  host GPU memory, which Venus commands allocate through the ring.
+- The host handles one control command at a time. A program that makes it wait
+  delays every other program in the VM.
+- When a Venus process on the host dies, for example after invalid commands,
+  virglrenderer returns its outstanding fences. The driver cannot tell those
+  from finished work.
 
 ## Gate 3 status: WDDM load and hardware queues (passed)
 
@@ -258,10 +279,96 @@ lines, three before the first batch, and took 47 to 75 ms when idle. The worst
 case seen earlier, 19.5 s, did not recur in these runs. Separately, Windows
 takes about half a second to start a program it has never run before.
 
-This proves the OS queue path for the test NOP only. Real GPU work, memory
-translation, allocation, concurrent GPU contexts and the gate 4 ring
-scheduling problem remain open. A real backend must retire work only after
-the host has finished it.
+This section describes the driver before it had a host backend. Since gate 5 the
+test NOP is a real virtio command: a queue's fence is written only after the
+host has answered, and there is no timer.
+
+## Gate 5 status: Vulkan (passed)
+
+`scripts/vm/test-vulkan.sh` reproduces everything below from the `ready`
+snapshot, and `scripts/vm/test-recovery.sh` the failure cases after it.
+
+| Check | Result on 2026-12-25 |
+|---|---|
+| `vulkaninfo --summary` | Lists the Radeon 8060S through Venus |
+| Compute | 1,000 runs of 262,144 words, new values each run, every word correct. The runs rotate over two write-combined memory types and a cached one |
+| vkcube on the desktop | Frames change; `--c 1000` exits cleanly |
+| Host GPU time of this VM's render process | 939 ms in 2 s of drawing, 0 in 2 s with vkcube suspended, 900 ms in the next 2 s of drawing |
+| Ten programs killed while working | All driver counts back at their starting values each time, and the next run works |
+| Driver Verifier, standard settings | All of the checks above and all failure cases below pass, without a violation or crash dump |
+
+GPU time is the per-client counter in the render process's DRM `fdinfo`, so the
+host desktop, which uses the same GPU, is not in it.
+
+### How it works
+
+- **Contexts.** A D3DKMT device gets one virtio-gpu context, from the
+  ContextInit escape until DestroyDevice.
+- **Blobs.** CreateAllocation does not say which device is asking, so it only
+  checks and stores the request. OpenAllocation follows in the same call, names
+  the device and creates the blob: attached commands, blob, attach. Windows
+  copies the private data it writes back to the program.
+- **Memory accounting.** The contents are host memory. Windows would set aside
+  as much guest memory for them, so each allocation claims one page. Paging
+  operations for it have nothing to do, and any that would move contents is
+  declined.
+- **Mapping.** The BlobMap escape takes pages of the aperture, asks the host to
+  map the blob there and maps them into the program with the cache type the
+  host names. Pages are reused only after the host confirms the unmap. If it
+  does not, they stay unused until the adapter stops.
+- **Process exit.** A process callback removes a program's mappings while its
+  address space still exists. Destroying the allocations can come later and
+  from another process, and only then does the host unmap them. The callback
+  runs for every program in Windows, so it never waits for the host.
+- **Handles.** A program can name any allocation handle it owns, including one
+  of another graphics driver. The driver looks the answer up in its own list of
+  blobs before using it.
+- **Completion.** Each submission carries a virtio fence. The interrupt's DPC
+  checks the returned fence ID and publishes a queue's value once every earlier
+  command has finished as well. An error answer loses the queue instead.
+- **Recovery.** ResetHwEngine does not say which queue is stuck, so it drops
+  the queues whose oldest command is more than 1.5 s old, or all busy ones if
+  there is none. If the host stops answering calls for 15 s, the next new
+  context resets the device.
+
+### Lessons
+
+- `DxgkCbGetHandleData` fails for WDDM 2 drivers. ETW 494 says "WDDM2 driver
+  calls WDDM1.x DDI!". Use `DxgkCbAcquireHandleData` and its release.
+- In ValidateSubmitCommand, `Context[0]` is the **hardware queue's** handle when
+  the flag `HardwareQueueSubmission` is set.
+- Stock virglrenderer forgets a destroyed context's fences, and QEMU then never
+  answers those commands. The driver lets a closed program's work finish for up
+  to 3 s before it destroys the context.
+- Windows wakes waiters of a lost device with the fence value `UINT64_MAX`. Mesa
+  took that for success; patch 0008 reports `VK_ERROR_DEVICE_LOST`.
+- `KeDelayExecutionThread(1 ms)` sleeps for up to 15.6 ms. Measure timeouts with
+  a clock, not by counting sleeps.
+
+### Failure cases tested
+
+- 35 kinds of invalid call are refused, including mapping another device's,
+  another process's or another graphics driver's memory. 1,200 blobs created and
+  mapped from eight threads never shared memory or showed old contents.
+- With the host's render process frozen, Windows reset the queue after about two
+  seconds, the program got `VK_ERROR_DEVICE_LOST`, and the next one worked.
+- The adapter was disabled while a compute program and vkcube were using it, and
+  went through five disable and enable cycles with Vulkan working after each.
+
+### Known gaps
+
+- vkcube waits forever inside the Vulkan driver's window code after losing its
+  device. It can be killed, and nothing is left behind.
+- Disabling the adapter removes mappings that a program may still be using, so
+  that program can crash.
+- Presentation copies each frame through GDI. FIFO does not wait for the
+  display, so vkcube ran at 3,100 to 5,900 frames per second.
+- Line interrupts passed only a short test, with `GPU_OPTIONS=,vectors=0`. The
+  full device restart worked in a test build that forced it between programs. It
+  has not been seen after ResetFromTimeout or a call that gets no answer. Sleep
+  is untested. Shared allocations are refused.
+- The aperture is 512 MB, set by `hostmem` in `run.sh`. It limits how much
+  memory programs can have mapped at once.
 
 ## Building Windows drivers with lld: lessons
 
