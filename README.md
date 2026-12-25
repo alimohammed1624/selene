@@ -10,7 +10,7 @@ GPU to the VM.
 | Venus on a stock QEMU 11.2 / virglrenderer 1.3 host | Works with a Linux guest on an AMD Radeon 8060S |
 | Building Windows kernel drivers from Linux | Works; drivers load in Windows 11 25H2 |
 | Transport probe (test driver) | Passes in Windows: 12,000 host round trips through shared memory |
-| Windows display driver | Not started |
+| Windows display driver | Loads and starts initialising as a WDDM 2.9 render-only adapter; Windows then rejects it ("invalid parameter") |
 | Vulkan, DirectX and desktop acceleration in Windows | Not started |
 | One-command setup with RDP, then Sunshine | Planned |
 
@@ -33,6 +33,7 @@ licence terms apply to those packages; they are not redistributed here.
 
     scripts/build-smoke.sh   # Windows kernel driver build check
     scripts/build-probe.sh   # transport probe and its test (also needs llvm-mingw in .toolchain/llvm-mingw)
+    scripts/build-kmd.sh     # display driver and adapter listing tool
     scripts/test-unit.sh     # Linux-side unit tests
 
 ## Test VM
@@ -41,6 +42,7 @@ licence terms apply to those packages; they are not redistributed here.
     scripts/vm/create.sh /path/to/windows11.iso
     INSTALL=1 scripts/vm/run.sh   # press a key at the CD prompt
     scripts/vm/run.sh             # later boots; GPU=1 adds the virtual GPU
+    scripts/vm/test-kmd.sh        # same, for the display driver; KEEP=1 reuses the running VM
     scripts/vm/test-probe.sh      # needs a "ready" disk snapshot; discards later VM changes
 
 The VM enables test signing and disables Secure Boot. Use it only for testing.

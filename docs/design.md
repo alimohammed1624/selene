@@ -79,6 +79,21 @@ password and listens on localhost unless the user chooses otherwise.
 Guest processes can send arbitrary Venus commands to the host decoder. Treat
 that decoder as a security boundary, and do not run untrusted guests.
 
+## Gate 3 status: WDDM load (in progress)
+
+Windows loads the driver and calls AddDevice and StartDevice. Start then fails
+with reason `StartAdapter_AddAdapterFailed`, shown in the event log
+`Microsoft-Windows-DxgKrnl-Admin`.
+
+- "Object Name not found": fixed by registering `UserModeDriverName` and
+  `InstalledDisplayDrivers`, with "<>" standing for "no driver".
+- "Invalid parameter": **open.** The last requests before it are
+  QueryAdapterInfo types 15 (physical adapter caps, answered) and 47
+  (64-bit-only caps, declined). Changing these one group at a time made no
+  difference: NoDmaPatching, WDDM 2.0 instead of 2.9 in the caps, supplying all
+  non-display callbacks, SupportPerEngineTDR, allocation-list and commit
+  limits, HwQueuePacketCap.
+
 ## Building Windows drivers with lld: lessons
 
 Each of these cost a failed load. `scripts/check-image.sh` catches the first two.

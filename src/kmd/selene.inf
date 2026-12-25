@@ -1,0 +1,46 @@
+; SPDX-License-Identifier: MIT
+; Experimental render-only display driver for a virtio-gpu device with Venus.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+DriverVer   = 12/25/2026,0.0.1.0
+CatalogFile = selene.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+[SourceDisksNames]
+1 = %DiskName%
+[SourceDisksFiles]
+selene.sys = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19041
+[Models.NTamd64.10.0...19041]
+%DeviceName% = Install,PCI\VEN_1AF4&DEV_1050
+
+[Install.NT]
+FeatureScore = F8
+CopyFiles    = Files
+AddReg       = Registry
+[Files]
+selene.sys
+[Registry]
+; No Direct3D user-mode driver yet: "<>" marks each slot as absent.
+HKR,,UserModeDriverName,0x00010000,"<>","<>","<>","<>"
+HKR,,InstalledDisplayDrivers,0x00010000,"selene"
+[Install.NT.Services]
+AddService = Selene,2,Service
+[Service]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 0
+LoadOrderGroup = Video
+ServiceBinary  = %13%\selene.sys
+
+[Strings]
+Provider   = "Selene"
+DiskName   = "Selene"
+DeviceName = "Selene Virtual GPU"
