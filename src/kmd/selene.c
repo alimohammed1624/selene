@@ -62,7 +62,7 @@ static NTSTATUS SetPowerState(CONST PVOID context, ULONG uid, DEVICE_POWER_STATE
 
 static NTSTATUS QueryAdapterInfo(CONST HANDLE context, CONST DXGKARG_QUERYADAPTERINFO *q)
 {
-    UNREFERENCED_PARAMETER(context);
+    adapter *a = context;
     NTSTATUS status = STATUS_SUCCESS;
 #define REPLY(type, name) type *name = q->pOutputData; if (q->OutputDataSize < sizeof *name) { status = STATUS_BUFFER_TOO_SMALL; break; }
     switch (q->Type) {
@@ -70,6 +70,8 @@ static NTSTATUS QueryAdapterInfo(CONST HANDLE context, CONST DXGKARG_QUERYADAPTE
         REPLY(DXGK_DRIVERCAPS, c)
         RtlZeroMemory(c, sizeof *c);
         c->HighestAcceptableAddress.QuadPart = -1;
+        /* Required by Dxgkrnl for WDDM 2.x even with zero VidPN sources. */
+        c->FlipCaps.FlipOnVSyncMmIo = 1;
         c->SchedulingCaps.MultiEngineAware = 1;
         c->SchedulingCaps.PreemptionAware = 1;
         c->SchedulingCaps.CancelCommandAware = 1;
@@ -92,6 +94,7 @@ static NTSTATUS QueryAdapterInfo(CONST HANDLE context, CONST DXGKARG_QUERYADAPTE
         REPLY(DXGK_PHYSICALADAPTERCAPS, c)
         RtlZeroMemory(c, sizeof *c);
         c->NumExecutionNodes = 1;
+        c->DxgkPhysicalAdapterHandle = a->dxgk.DeviceHandle;
         c->Flags.GpuMmuSupported = 1;
         break;
     }
@@ -144,7 +147,7 @@ static NTSTATUS QueryAdapterInfo(CONST HANDLE context, CONST DXGKARG_QUERYADAPTE
         break;
     }
     default:
-        status = STATUS_NOT_SUPPORTED;
+        status = STATUS_INVALID_PARAMETER;
     }
     LOG("QueryAdapterInfo type %d (in %u, out %u bytes): %#x\n", q->Type, q->InputDataSize, q->OutputDataSize, status);
     return status;
@@ -161,16 +164,90 @@ static NTSTATUS GetNodeMetadata(CONST HANDLE context, UINT node, DXGKARG_GETNODE
     return STATUS_SUCCESS;
 }
 
+/* No clock or power controls on this virtual device. */
+static VOID SetStablePowerState(CONST HANDLE context, CONST DXGKARG_SETSTABLEPOWERSTATE *args)
+{
+    UNREFERENCED_PARAMETER(context);
+    LOG("SetStablePowerState: %d\n", args->Enabled);
+}
+
+/* Only the system objects needed by the scheduler at startup. Give each
+ * a distinct KMD handle and retain the OS handle for callbacks. */
+typedef struct {
+    HANDLE dxgkHandle;
+} kmd_object;
+
+static NTSTATUS CreateObject(HANDLE dxgkHandle, HANDLE *out)
+{
+    kmd_object *o = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof *o, 'eleS');
+    if (!o) return STATUS_INSUFFICIENT_RESOURCES;
+    o->dxgkHandle = dxgkHandle;
+    *out = o;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS CreateProcess(CONST HANDLE context, DXGKARG_CREATEPROCESS *args)
+{
+    UNREFERENCED_PARAMETER(context);
+    LOG("CreateProcess: flags %#x\n", args->Flags.Value);
+    if (!args->Flags.SystemProcess) return STATUS_NOT_SUPPORTED;
+    return CreateObject(args->hDxgkProcess, &args->hKmdProcess);
+}
+
+static NTSTATUS DestroyProcess(CONST HANDLE context, CONST HANDLE p)
+{
+    UNREFERENCED_PARAMETER(context);
+    LOG("DestroyProcess\n");
+    ExFreePool(p);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS CreateDevice(CONST HANDLE context, DXGKARG_CREATEDEVICE *args)
+{
+    UNREFERENCED_PARAMETER(context);
+    LOG("CreateDevice: flags %#x\n", args->Flags.Value);
+    if (!args->Flags.SystemDevice) return STATUS_NOT_SUPPORTED;
+    return CreateObject(args->hDevice, &args->hDevice);
+}
+
+static NTSTATUS DestroyDevice(CONST HANDLE device)
+{
+    LOG("DestroyDevice\n");
+    ExFreePool(device);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS CreateContext(CONST HANDLE device, DXGKARG_CREATECONTEXT *args)
+{
+    UNREFERENCED_PARAMETER(device);
+    LOG("CreateContext: node %u, flags %#x\n", args->NodeOrdinal, args->Flags.Value);
+    if (!args->Flags.SystemContext) return STATUS_NOT_SUPPORTED;
+    if (args->NodeOrdinal != 0) return STATUS_INVALID_PARAMETER;
+    RtlZeroMemory(&args->ContextInfo, sizeof args->ContextInfo);
+    args->ContextInfo.DmaBufferSize = PAGING_BUFFER;
+    args->ContextInfo.DmaBufferSegmentSet = 1;
+    args->ContextInfo.AllocationListSize = DXGK_ALLOCATION_LIST_SIZE_GDICONTEXT;
+    args->ContextInfo.PatchLocationListSize = 256;
+    return CreateObject(args->hContext, &args->hContext);
+}
+
+static NTSTATUS DestroyContext(CONST HANDLE context)
+{
+    LOG("DestroyContext\n");
+    ExFreePool(context);
+    return STATUS_SUCCESS;
+}
+
 /* Everything else logs its name and declines. All arguments arrive in
  * registers or caller-owned stack on x64, so one shape fits every callback. */
 #define DECLINED(X) \
     X(DispatchIoRequest) X(QueryChildRelations) X(QueryChildStatus) X(QueryDeviceDescriptor) X(QueryInterface) \
-    X(CreateDevice) X(DestroyDevice) X(CreateAllocation) X(DestroyAllocation) X(DescribeAllocation) \
+    X(CreateAllocation) X(DestroyAllocation) X(DescribeAllocation) \
     X(GetStandardAllocationDriverData) X(OpenAllocation) X(CloseAllocation) X(Patch) X(SubmitCommand) X(PreemptCommand) \
     X(BuildPagingBuffer) X(ResetFromTimeout) X(RestartFromTimeout) X(Escape) X(CollectDbgInfo) X(QueryCurrentFence) \
-    X(Render) X(Present) X(CreateContext) X(DestroyContext) X(QueryDependentEngineGroup) X(QueryEngineStatus) \
+    X(Render) X(Present) X(QueryDependentEngineGroup) X(QueryEngineStatus) \
     X(ResetEngine) X(CancelCommand) X(CalibrateGpuClock) X(FormatHistoryBuffer) X(SubmitCommandVirtual) \
-    X(SetRootPageTable) X(GetRootPageTableSize) X(CreateProcess) X(DestroyProcess) X(ControlInterrupt)
+    X(SetRootPageTable) X(GetRootPageTableSize) X(ControlInterrupt)
 #define X(name) static NTSTATUS No##name(VOID) { LOG(#name ": not implemented\n"); return STATUS_NOT_SUPPORTED; }
 DECLINED(X)
 #undef X
@@ -190,8 +267,15 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT object, PUNICODE_STRING path)
     d.DxgkDdiInterruptRoutine = InterruptRoutine;
     d.DxgkDdiDpcRoutine = DpcRoutine;
     d.DxgkDdiSetPowerState = SetPowerState;
+    d.DxgkDdiSetStablePowerState = SetStablePowerState;
     d.DxgkDdiQueryAdapterInfo = QueryAdapterInfo;
     d.DxgkDdiGetNodeMetadata = GetNodeMetadata;
+    d.DxgkDdiCreateProcess = CreateProcess;
+    d.DxgkDdiDestroyProcess = DestroyProcess;
+    d.DxgkDdiCreateDevice = CreateDevice;
+    d.DxgkDdiDestroyDevice = DestroyDevice;
+    d.DxgkDdiCreateContext = CreateContext;
+    d.DxgkDdiDestroyContext = DestroyContext;
     NTSTATUS status = DxgkInitialize(object, path, &d);
     LOG("DxgkInitialize, interface %#x: %#x\n", d.Version, status);
     return status;

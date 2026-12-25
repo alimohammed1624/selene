@@ -10,7 +10,7 @@ GPU to the VM.
 | Venus on a stock QEMU 11.2 / virglrenderer 1.3 host | Works with a Linux guest on an AMD Radeon 8060S |
 | Building Windows kernel drivers from Linux | Works; drivers load in Windows 11 25H2 |
 | Transport probe (test driver) | Passes in Windows: 12,000 host round trips through shared memory |
-| Windows display driver | Loads and starts initialising as a WDDM 2.9 render-only adapter; Windows then rejects it ("invalid parameter") |
+| Windows display driver | Windows 11 25H2 accepts it as a WDDM 2.9 render-only adapter. It cannot run GPU work yet |
 | Vulkan, DirectX and desktop acceleration in Windows | Not started |
 | One-command setup with RDP, then Sunshine | Planned |
 

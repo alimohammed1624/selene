@@ -33,8 +33,8 @@ Each gate must pass before work that depends on it.
    on AMD only: 12 sessions of 1,000 cycles, and recovery after killing the
    client mid-run five times. Mapping real GPU allocations is still untested.
 3. **WDDM load.** A render-only miniport starts and is enumerated, with working
-   hardware queues. *Unproven: hardware queues on a virtual GPU, and starting
-   without a Direct3D user-mode driver.*
+   hardware queues. Startup and enumeration without a Direct3D user-mode
+   driver passed on Windows 11 25H2. *Unproven: hardware queues.*
 4. **Scheduling.** See below.
 5. **Vulkan.** `vulkaninfo`, compute readback, then `vkcube`, with host GPU time
    attributed to the VM's render process.
@@ -81,18 +81,39 @@ that decoder as a security boundary, and do not run untrusted guests.
 
 ## Gate 3 status: WDDM load (in progress)
 
-Windows loads the driver and calls AddDevice and StartDevice. Start then fails
-with reason `StartAdapter_AddAdapterFailed`, shown in the event log
-`Microsoft-Windows-DxgKrnl-Admin`.
+**Startup and enumeration passed 2026-12-25** on Windows 11 25H2 (26200).
+Two consecutive runs of `scripts/vm/test-kmd.sh` restored `ready` and passed.
+After each of five disable/enable cycles, the device returned from problem 22
+to problem 0 and `adapters.exe` passed again. Unfiltered `D3DKMTEnumAdapters3`
+and the PCI ID query found `1af4:1050`, WDDM 2.9, zero outputs, with
+`ComputeOnly` clear.
 
-- "Object Name not found": fixed by registering `UserModeDriverName` and
-  `InstalledDisplayDrivers`, with "<>" standing for "no driver".
-- "Invalid parameter": **open.** The last requests before it are
-  QueryAdapterInfo types 15 (physical adapter caps, answered) and 47
-  (64-bit-only caps, declined). Changing these one group at a time made no
-  difference: NoDmaPatching, WDDM 2.0 instead of 2.9 in the caps, supplying all
-  non-display callbacks, SupportPerEngineTDR, allocation-list and commit
-  limits, HwQueuePacketCap.
+The INF still registers `UserModeDriverName` with
+`<>` placeholders and `InstalledDisplayDrivers` with `selene`. Omitting these
+values previously caused "Object Name not found".
+
+The Admin event log gave only `StartAdapter_AddAdapterFailed`. ETW event 494
+from `Microsoft-Windows-DxgKrnl` (all keywords, verbose) identified the checks
+behind code 43. Distinct builds isolated the following requirements.
+
+- Clearing only `FlipCaps.FlipOnVSyncMmIo` reproduces "Invalid parameter" after
+  query 47. Dxgkrnl requires this bit for WDDM 2.0 and later even with zero
+  VidPN sources. Queries 35 and 47 can both be declined. For unknown query
+  types, `STATUS_INVALID_PARAMETER` avoids the "invalid NTSTATUS" ETW warnings
+  seen with `STATUS_NOT_SUPPORTED`.
+- Windows then queries GPU MMU caps, three page-table levels and node metadata.
+  Leaving `DxgkPhysicalAdapterHandle` null caused a bugcheck in
+  `DpiGetPnpRegistryKeyName`. Return the `DeviceHandle` from StartDevice.
+- After two segment queries and a history buffer precision query, Windows
+  checks for both `CalibrateGpuClock` and `SetStablePowerState`. The latter
+  is a void callback and the virtual device has no clock controls.
+- The scheduler creates one system process, two system devices and a paging
+  context on node 0 (flags `SystemContext | VirtualAddressing`). Declining
+  that context alone reproduces "Paging context 0 creation failed". Windows
+  then polls node and adapter performance data (queries 24 and 25).
+
+Only system objects have driver handles. Hardware queues, GPU work and fence
+completion remain unimplemented, so Gate 3 is still open.
 
 ## Building Windows drivers with lld: lessons
 
