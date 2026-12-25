@@ -6,7 +6,7 @@
   <img alt="Status: early prototype" src="https://img.shields.io/badge/status-early%20prototype-orange?style=flat-square">
   <img alt="Host: Linux with KVM" src="https://img.shields.io/badge/host-Linux%20%2F%20KVM-informational?style=flat-square">
   <img alt="Guest: Windows 11" src="https://img.shields.io/badge/guest-Windows%2011-0078d4?style=flat-square">
-  <img alt="Written in C" src="https://img.shields.io/badge/driver-C-555555?style=flat-square">
+  <img alt="Driver written in Rust" src="https://img.shields.io/badge/driver-Rust-b7410e?style=flat-square">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square"></a>
 </p>
 
@@ -32,7 +32,7 @@ GPU your Linux desktop is using.
 
 - **The GPU stays shared.** No passthrough, no second graphics card.
 - **Stock host software.** So far it needs no patches to QEMU or virglrenderer.
-- **Built from Linux.** The Windows drivers compile with clang and lld, with no Windows build machine.
+- **Built from Linux.** The Windows display driver is written in Rust and links with lld, with no Windows build machine.
 - **Its own implementation.** Inspired by [Helios](https://github.com/winboat-org/helios), with none of its code. See [Clean room](#clean-room).
 
 ## Status
@@ -74,19 +74,21 @@ DirectX is planned on top of the same path, using
 
 | Path | What's in it |
 | --- | --- |
-| `src/kmd` | The Windows display driver |
-| `src/probe` | The test driver that checks shared memory, and its test program |
+| `src/kmd` | The Windows display driver, in Rust |
+| `src/core` | The parts of the driver that make no Windows calls, in Rust, tested on Linux |
+| `src/probe` | The test driver that checks shared memory, and its test program, in C |
 | `include` | The interface shared by the display driver and the Vulkan driver |
 | `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
-| `src/common` | virtio-gpu code and the small runtime both drivers use |
+| `src/common` | The small C runtime both drivers use |
 | `scripts` | Builds and Linux-side tests |
 | `scripts/vm` | Creates, runs and tests the Windows VM |
-| `tools` | Small Windows programs for checking the driver |
+| `tools` | Small Windows programs for checking the driver, in Rust |
 
 ## Build
 
-You need x86_64 Linux with clang, lld, llvm, curl and 7-Zip. Everything else
-goes into `.toolchain` and `build`, which Git ignores.
+You need x86_64 Linux with clang, lld, llvm, curl, 7-Zip and
+[rustup](https://rustup.rs). Everything else goes into `.toolchain` and `build`,
+which Git ignores.
 
 ```sh
 git clone https://github.com/alimohammed1624/selene && cd selene
@@ -114,6 +116,25 @@ curl -fL https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-
 
 </details>
 
+<details>
+<summary><strong>Fetch Rust</strong></summary>
+
+<br>
+
+This installs a pinned Rust and
+[bindgen](https://github.com/rust-lang/rust-bindgen) for this project only. Your
+own Rust setup isn't used or changed.
+
+```sh
+export RUSTUP_HOME=$PWD/.toolchain/rustup CARGO_HOME=$PWD/.toolchain/cargo
+rustup toolchain install 1.99.1 --no-self-update --profile minimal --component clippy,rustfmt \
+  --target x86_64-pc-windows-msvc,x86_64-pc-windows-gnullvm
+rustup run 1.99.1 cargo install bindgen-cli --version 0.73.2 --locked --root .toolchain/bindgen
+unset RUSTUP_HOME CARGO_HOME
+```
+
+</details>
+
 | Command | What it does |
 | --- | --- |
 | `scripts/build-kmd.sh` | Builds the display driver and its tools |
@@ -121,6 +142,7 @@ curl -fL https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-
 | `scripts/build-probe.sh` | Builds the shared-memory test driver and its test program |
 | `scripts/build-smoke.sh` | Builds a tiny driver, to check the toolchain |
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
+| `scripts/clippy.sh` | Lints the Rust code |
 
 ## Test VM
 
@@ -201,7 +223,7 @@ virglrenderer are fine to use, and keep their own licences.
 
 | Doc | What's in it |
 | --- | --- |
-| [docs/design.md](docs/design.md) | Decisions, test results, open problems, and lessons from building Windows drivers with lld |
+| [docs/design.md](docs/design.md) | Decisions, how the driver is laid out, test results, open problems, and lessons from building Windows drivers with lld |
 
 ## License
 

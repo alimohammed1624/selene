@@ -10,8 +10,36 @@ user mode and stock QEMU and virglrenderer on the host. Render-only first, with
 a separate basic display; then one display output and Direct3D.
 
 Before that, a small KMDF **probe** driver tests the transport. It is a test
-fixture and will not grow a Vulkan driver. It shares `src/common` with the
-real driver.
+fixture, stays in C and will not grow a Vulkan driver.
+
+The display driver and its tools are in Rust. The first version was in C; the
+Rust one replaced it with the same behaviour and passes the same tests.
+
+## Driver layout
+
+| Crate | Runs on | What it holds |
+|---|---|---|
+| `selene-core` (`src/core`) | anywhere | Virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, command validation, queue counting |
+| `selene-kmd` (`src/kmd`) | Windows kernel | The callbacks, adapter, engine and thin wrappers for kernel services |
+| `selene-tools` (`tools`) | Windows | `adapters.exe` and `hwqueue.exe` |
+
+- **`selene-core` forbids unsafe code** and makes no system calls, so its tests
+  run on Linux. Put new logic there when it does not need Windows. Values from
+  the device or a user program are untrusted there.
+- **Unsafe code stays at the Windows boundary.** `ddi.rs` turns each callback's
+  raw arguments into references. Every unsafe block states what it relies on.
+- **Windows' declarations are generated** from the WDK headers into
+  `build/bindings` by `scripts/bindings.sh`. They derive from Microsoft's
+  headers, so they are never committed. The build compares the sizes of the
+  structures we use with clang-cl. `include/selene_wddm.h` stays the source of
+  truth for Mesa; a unit test compares every value and offset with it.
+- **A panic is a bugcheck** with code `0x53454c4e` ("SELN"), and `get-dump.sh`
+  prints the file and line. Clippy rejects unchecked arithmetic, indexing and
+  unwrapping in the driver. Memory comes from `PoolBox`, which returns `None`
+  when there is none left. The current image contains no panic at all: the
+  linker dropped the handler as unreachable.
+- There are no third-party crates. `windows-drivers-rs` was not used: it builds
+  on Windows with an installed WDK, and bindgen covers what we need.
 
 ## Alternatives rejected for now
 
@@ -201,17 +229,34 @@ UINT64_MAX (device loss). Driver counters showed one submitted and zero
 completed. A fresh process in the same SSH session completed 1,000 with
 eight outstanding, without a bugcheck.
 
-On 2026-12-25 both builds passed `test-kmd.sh` from separate restores
-of `ready`. The unsigned driver SHA-256 prefixes were `27267256bb05`
-(fault) and `0d0d761767a4` (normal). The normal build passed 1,000
-ordered progress waits and 125 queued monitored fence waits with a peak
-of eight pending in both the client and driver. After each of ten forced
-exits the live counts returned to one process, two devices, one context
-and one queue. Six of those queues still had eight pending at destruction.
-Another 1,000 passed after the kills.
+On 2026-12-25 both builds passed `test-kmd.sh` from separate restores of
+`ready`, first with the C driver and then with the Rust one. The normal build
+passed 1,000 ordered progress waits and 125 queued monitored fence waits with a
+peak of eight pending in both the client and driver. After each of ten forced
+exits the live counts returned to one process, two devices, one context and one
+queue. Another 1,000 passed after the kills.
 
-*Open:* the test client sometimes takes seconds to finish its first batch
-(19.5, 2.0 and 0.7 s in three tries). Exit after a kill takes under 0.1 s.
+The Rust driver also passed with 32 clients, eight at a time, killed in random
+order. The queue test, five disable/enable cycles and those 32 clients then
+passed under Driver Verifier's standard settings with no violation.
+
+**Slow starts, solved.** The first version of the test client sometimes took
+seconds to report its first batch. The cause was in the client, not in the
+driver or in Windows' queues. It turned off output buffering, so it wrote its
+log one character at a time, about 80 file writes before the first batch was
+visible. Each write is slow while Windows is busy. Two builds of that client,
+differing only in buffering, ran against the same driver:
+
+| Windows is | One write per character | Buffered |
+|---|---|---|
+| idle | 121 to 152 ms | 35 to 38 ms |
+| running a Defender scan | 1,201 to 2,063 ms | 50 to 85 ms |
+| also running 12 busy loops | 1,552 to 3,204 ms | 111 to 243 ms |
+
+The idle row leaves out each program's first run. The Rust client writes whole
+lines, three before the first batch, and took 47 to 75 ms when idle. The worst
+case seen earlier, 19.5 s, did not recur in these runs. Separately, Windows
+takes about half a second to start a program it has never run before.
 
 This proves the OS queue path for the test NOP only. Real GPU work, memory
 translation, allocation, concurrent GPU contexts and the gate 4 ring
@@ -228,4 +273,6 @@ Each of these cost a failed load. `scripts/check-image.sh` catches the first two
   into sections with no access flags, which can bugcheck Windows during load
   (0x1A, subtype 0x101b). `src/common/krt.c` replaces them.
 - clang lowers `__stosb` to `memset`, so a `memset` built on it calls itself.
+  Rust's `compiler_builtins` also defines `memcpy` and `memset`. `krt.c` is
+  linked first so that its versions win, and `build-kmd.sh` checks the map.
 - KMDF rejects a security descriptor on an unnamed device.

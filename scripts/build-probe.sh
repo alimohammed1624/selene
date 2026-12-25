@@ -9,11 +9,11 @@ grep -hoiE '#include +[<"][a-z0-9_]+\.h' "$wdk/Include/wdf/kmdf/$kmdf"/*.h | sed
   target=$wdk/Include/wdf/kmdf/$kmdf/${name,,}
   [[ $name = "${name,,}" || ! -f $target ]] || ln -sfn "$target" "$case_dir/$name"
 done
-for src in "$root/src/probe/probe.c" "$root/src/common/virtqueue.c" "$root/src/common/krt.c"; do
+for src in "$root/src/probe/probe.c" "$root/src/probe/virtqueue.c" "$root/src/common/krt.c"; do
   clang-cl --target=x86_64-pc-windows-msvc /nologo /c /kernel /GS- /W4 /WX /O2 /Z7 /X /std:c11 -Wno-unused-parameter -fno-builtin \
     /D_AMD64_ /D_WIN64 /DAMD64 /DNTDDI_VERSION=0x0A00000C /D_WIN32_WINNT=0x0A00 /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=31 \
     /imsvc "$wdk/Include/wdf/kmdf/$kmdf" /imsvc "$case_dir" /imsvc "$wdk/Include/$ver/km/crt" /imsvc "$wdk/Include/$ver/km" \
-    /imsvc "$wdk/Include/$ver/shared" /imsvc "$sdk/Include/$ver/shared" "/I$root/src/common" "/I$root/src/probe" \
+    /imsvc "$wdk/Include/$ver/shared" /imsvc "$sdk/Include/$ver/shared" "/I$root/src/probe" \
     "/Fo$out/$(basename "$src" .c).obj" -- "$src"
 done
 lld-link /nologo /driver /tsaware:no /subsystem:native,10.00 /entry:FxDriverEntry /nodefaultlib /release /debug "/pdb:$out/selene_probe.pdb" \
