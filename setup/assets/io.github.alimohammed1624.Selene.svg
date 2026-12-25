@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Selene</title>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d3a86"/>
+      <stop offset="1" stop-color="#17173a"/>
+    </linearGradient>
+    <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#e3d6b8"/>
+    </linearGradient>
+    <clipPath id="pane"><rect x="12" y="16" width="104" height="96" rx="20"/></clipPath>
+    <!-- The dark part of the moon: everything but a disc that is moved aside. -->
+    <mask id="phase">
+      <rect width="128" height="128" fill="#fff"/>
+      <circle cx="81" cy="62" r="31" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="12" y="19" width="104" height="96" rx="20" fill="#0b0b20"/>
+  <rect x="12" y="16" width="104" height="96" rx="20" fill="url(#night)"/>
+  <g clip-path="url(#pane)">
+    <circle cx="62" cy="72" r="37" fill="#3f3b85"/>
+    <circle cx="62" cy="72" r="37" fill="url(#moon)" mask="url(#phase)"/>
+    <rect x="12" y="16" width="104" height="17" fill="#fff" fill-opacity=".14"/>
+  </g>
+  <circle cx="26" cy="24.5" r="3" fill="#fffaf0"/>
+  <circle cx="36" cy="24.5" r="3" fill="#fffaf0" fill-opacity=".55"/>
+  <circle cx="46" cy="24.5" r="3" fill="#fffaf0" fill-opacity=".55"/>
+</svg>

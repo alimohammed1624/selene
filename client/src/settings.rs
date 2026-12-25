@@ -1,0 +1,169 @@
+//! The settings dialog.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use crate::{backend::Failure, window::Ui};
+
+const SIZES: [(u32, u32); 5] = [(1280, 720), (1920, 1080), (2560, 1440), (2560, 1600), (3840, 2160)];
+
+pub fn spin(title: &str, subtitle: &str, range: (u32, u32), value: u32) -> adw::SpinRow {
+    let adjustment = gtk::Adjustment::new(value.into(), range.0.into(), range.1.into(), 1.0, 4.0, 0.0);
+    adw::SpinRow::builder().title(title).subtitle(subtitle).adjustment(&adjustment).build()
+}
+
+/// Memory in GB and processors of this computer.
+pub fn computer() -> (u32, u32) {
+    let memory = std::fs::read_to_string("/proc/meminfo").ok();
+    let total = memory.and_then(|text| text.split_whitespace().nth(1)?.parse::<u32>().ok()).unwrap_or(16 << 20);
+    (total.div_ceil(1 << 20).max(5), std::thread::available_parallelism().map_or(4, |count| count.get() as u32))
+}
+
+pub fn open(ui: &Rc<Ui>) {
+    let vm = ui.vm.borrow().clone();
+    if !vm.ready() {
+        return;
+    }
+    let (memory, cpus) = computer();
+    let size = vm.resolution.first().copied().zip(vm.resolution.get(1).copied()).unwrap_or(SIZES[1]);
+    let mut sizes = SIZES.to_vec();
+    if !sizes.contains(&size) {
+        sizes.push(size);
+    }
+
+    let hardware = adw::PreferencesGroup::builder().title("Windows").description("Changes count from the next start of Windows.").build();
+    let memory = spin("Memory", "In GB", (4, memory - 1), vm.memory);
+    let cpus = spin("Processors", "CPU cores that Windows may use", (2, cpus.min(64)), vm.cpus);
+    let names: Vec<String> = sizes.iter().map(|(width, height)| format!("{width} × {height}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let picture = adw::ComboRow::builder().title("Picture size for games").model(&gtk::StringList::new(&names)).build();
+    picture.set_selected(sizes.iter().position(|entry| *entry == size).unwrap_or(0) as u32);
+    hardware.add(&memory);
+    hardware.add(&cpus);
+    hardware.add(&picture);
+
+    let graphics = adw::PreferencesGroup::builder().title("Graphics").build();
+    let gpu = adw::ActionRow::builder()
+        .title("GPU in Windows")
+        .subtitle(if vm.power == "running" { "Asking Windows…" } else { "Start Windows to see it" })
+        .build();
+    gpu.set_subtitle_selectable(true);
+    let drivers = adw::ActionRow::builder().title("Drivers").subtitle(format!("Selene {}", vm.version.as_deref().unwrap_or("?"))).build();
+    let update = gtk::Button::builder().label("Update…").valign(gtk::Align::Center).build();
+    drivers.add_suffix(&update);
+    drivers.set_activatable_widget(Some(&update));
+    graphics.add(&gpu);
+    graphics.add(&drivers);
+
+    let place = adw::PreferencesGroup::builder().title("Virtual machine").build();
+    let folder = adw::ActionRow::builder().title("Folder").subtitle(glib::markup_escape_text(&vm.dir)).subtitle_selectable(true).build();
+    let change = gtk::Button::builder().label("Change…").valign(gtk::Align::Center).tooltip_text("Use another VM").build();
+    folder.add_suffix(&change);
+    folder.set_activatable_widget(Some(&change));
+    place.add(&folder);
+
+    let page = adw::PreferencesPage::new();
+    page.add(&hardware);
+    page.add(&graphics);
+    page.add(&place);
+    let dialog = adw::PreferencesDialog::builder().title("Settings").build();
+    dialog.add(&page);
+
+    if vm.power == "running" {
+        let place = format!("--dir={}", vm.dir);
+        glib::spawn_future_local(glib::clone!(
+            #[strong]
+            ui,
+            async move {
+                let answer = ui.selene.run(&["status", "--gpu", &place], |_| ()).await;
+                let name = answer.ok().and_then(|answer| answer["gpu"].as_str().map(str::to_owned));
+                gpu.set_subtitle(&glib::markup_escape_text(&name.unwrap_or_else(|| "Windows can't use your GPU. Update the drivers.".into())));
+            }
+        ));
+    }
+    update.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+            glib::spawn_future_local(update_drivers(ui.clone()));
+        }
+    ));
+    change.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+            glib::spawn_future_local(choose_vm(ui.clone()));
+        }
+    ));
+    // Save once, when the dialog closes, instead of at every click on + or -.
+    dialog.connect_closed(glib::clone!(
+        #[strong]
+        ui,
+        move |_| {
+            let chosen = sizes.get(picture.selected() as usize).copied().unwrap_or(size);
+            let mut arguments = vec!["settings".to_owned(), format!("--dir={}", vm.dir)];
+            if memory.value() as u32 != vm.memory {
+                arguments.extend(["--memory".into(), (memory.value() as u32).to_string()]);
+            }
+            if cpus.value() as u32 != vm.cpus {
+                arguments.extend(["--cpus".into(), (cpus.value() as u32).to_string()]);
+            }
+            if chosen != size {
+                arguments.extend(["--resolution".into(), format!("{}x{}", chosen.0, chosen.1)]);
+            }
+            if arguments.len() == 2 {
+                return;
+            }
+            let ui = ui.clone();
+            glib::spawn_future_local(async move {
+                let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+                match ui.selene.run(&arguments, |_| ()).await {
+                    Ok(answer) if answer["restart"] == true => ui.toast("Saved. Shut Windows down and start it again to use it"),
+                    Ok(_) => ui.toast("Saved"),
+                    Err(failure) => ui.explain("The settings weren't saved", &failure).await,
+                }
+            });
+        }
+    ));
+    dialog.present(Some(&ui.window));
+}
+
+async fn update_drivers(ui: Rc<Ui>) {
+    let dialog = adw::AlertDialog::new(Some("Update the drivers?"), Some("Windows restarts, so save your work first. This takes a few minutes."));
+    dialog.add_responses(&[("cancel", "Cancel"), ("update", "Update and Restart")]);
+    dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
+    dialog.set_close_response("cancel");
+    if dialog.choose_future(Some(&ui.window)).await != "update" {
+        return;
+    }
+    match ui.act("Updating the drivers", &["update-drivers"]).await {
+        Ok(_) => ui.toast("The drivers are up to date"),
+        Err(failure) => ui.explain("The drivers weren't updated", &failure).await,
+    }
+}
+
+/// Lets the user pick the directory of a VM that exists already.
+pub async fn choose_vm(ui: Rc<Ui>) {
+    let picker = gtk::FileDialog::builder().title("Choose the folder of your VM").accept_label("Use This VM").modal(true).build();
+    let current = ui.dir();
+    if let Some(parent) = std::path::Path::new(&current).parent().filter(|parent| parent.is_dir()) {
+        picker.set_initial_folder(Some(&gio::File::for_path(parent)));
+    }
+    let Ok(folder) = picker.select_folder_future(Some(&ui.window)).await else { return };
+    let Some(path) = folder.path() else { return };
+    let answer = match path.to_str() {
+        Some(path) => ui.selene.run(&["use", "--", path], |_| ()).await,
+        None => Err(Failure { text: "This folder's name can't be read.".into(), ..Failure::default() }),
+    };
+    if let Err(failure) = answer {
+        ui.explain("This folder can't be used", &failure).await;
+    }
+}

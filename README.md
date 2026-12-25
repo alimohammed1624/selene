@@ -55,7 +55,35 @@ setup/selene play                                 # opens it, with sound and you
 ```
 
 The first command took 20 to 30 minutes on our test PC and needs no input after
-you agree to start. A DirectX game must be prepared once with `setup/selene game PATH`.
+you agree to start.
+
+### Open Windows programs from Linux
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="client/assets/client-dark.png">
+    <img src="client/assets/client-light.png" width="760" alt="The Selene window with a search field and the icons of games and programs that are installed in Windows">
+  </picture>
+</p>
+
+Add `selene` to your terminal and your application menu. This downloads the
+window (1 MB), which needs GTK 4.14 and libadwaita 1.5. You can also
+[build it yourself](client/README.md#build).
+
+```sh
+setup/selene install
+selene
+```
+
+- **Programs open in their own windows** on your Linux desktop, several at once,
+  with sound and a shared clipboard. Selene starts Windows when it is off.
+- **Games open for playing**, with your GPU and gamepad. Selene finds your Steam
+  games and prepares DirectX ones after telling you.
+- **It can also set up Windows for you**, instead of the `create` command above.
+
+<p align="center">
+  <img src="client/assets/windows-apps.png" width="800" alt="Notepad, Calculator and File Explorer from Windows in their own windows beside each other on a Linux desktop">
+</p>
 
 > [!WARNING]
 > The VM allows test-signed drivers and runs without Secure Boot. Don't run
@@ -75,6 +103,7 @@ you agree to start. A DirectX game must be prepared once with `setup/selene game
 | DirectX 12 | ✅ Feature level 12_2 and shader model 6.8 through vkd3d-proton. A game ran for 15 minutes at 2560x1440 and 61 frames per second, and an Unreal Engine 5.8 game starts and plays |
 | DirectX 11 | ✅ The same Unreal Engine game and a Unity 6 game draw through DXVK |
 | A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
+| A window for opening programs | ✅ Windows programs in their own windows on KDE Plasma's window manager, and Steam games. See [what was tested](setup/README.md#known-limits) |
 | One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
 | 32-bit games, DirectX 9 | Untested |
 | The Windows desktop | Planned |
@@ -158,6 +187,7 @@ Windows, puts them there and can undo it. No Windows file is changed.
 | `d3d` | The script that prepares a game for DirectX, and a [patch](d3d/README.md) for vkd3d-proton |
 | `src/common` | The small C runtime both drivers use |
 | `setup` | [One-command setup](setup/README.md) of a Windows VM for everyday use |
+| `client` | [The Selene window](client/README.md), in Rust with GTK 4 |
 | `scripts` | Builds and Linux-side tests |
 | `scripts/vm` | Creates, runs and tests the Windows VM |
 | `tools` | Small Windows programs for checking the driver, in Rust |
@@ -226,6 +256,7 @@ unset RUSTUP_HOME CARGO_HOME
 | `scripts/build-smoke.sh` | Builds a tiny driver, to check the toolchain |
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
 | `scripts/clippy.sh` | Lints the Rust code |
+| `client/build.sh` | Builds the Selene window (needs GTK 4 and libadwaita, but not the Windows kit) |
 | `setup/bundle.sh` | Collects the finished builds, so that `setup/selene` installs them instead of the download |
 
 ## Test VM

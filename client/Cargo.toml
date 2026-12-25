@@ -1,0 +1,27 @@
+# The desktop client. It is a workspace of its own: the lints and profiles of the
+# main one are made for a Windows driver.
+[workspace]
+
+[package]
+name = "selene-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Opens Windows programs from a Selene VM on the Linux desktop"
+
+[dependencies]
+# These features set the oldest versions it runs on: those in Ubuntu 24.04.
+adw = { package = "libadwaita", version = "0.9.2", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_14"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

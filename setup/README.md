@@ -53,7 +53,7 @@ drivers.
 
 | Option | Default | |
 | --- | --- | --- |
-| `--dir DIR` | `~/.local/share/selene/windows` | Where the VM lives. Every command accepts it, so you can have several |
+| `--dir DIR` | `~/.local/share/selene/windows` | Where the VM lives. Selene remembers it for the other commands. They accept `--dir` too, so you can have several VMs |
 | `--memory GB` | up to 24 | At most half of your memory |
 | `--cpus N` | up to 8 | At most half of your CPU threads |
 | `--disk GB` | 256 | The largest size. The file only takes what Windows uses |
@@ -68,17 +68,44 @@ drivers.
 
 | Command | What it does |
 | --- | --- |
+| `open PROGRAM` | Opens a Windows program in its own window, or a game for playing |
+| `apps` | Lists the programs in Windows. `--refresh` looks again |
+| `add PATH`, `forget PROGRAM` | Puts a program on that list or takes it off. `--game` treats it as a game |
+| `windows` | Shows the programs that are open in Windows again |
 | `connect` | Opens the desktop with Remote Desktop, sound and clipboard |
 | `play` | The same at the size set by `--resolution`, and with your gamepad |
 | `play --window` | Restarts Windows with its own screen in a window that captures the mouse |
 | `install-steam` | Downloads Steam from Valve and installs it. You sign in yourself |
 | `game PATH` | Adds DXVK and vkd3d-proton to a game's folder in Windows, so that DirectX uses your GPU. `--undo` removes them |
 | `start`, `stop`, `status` | What they say. `stop --force` cuts the power |
+| `use DIR` | Makes this VM the one that all commands use without `--dir` |
+| `install`, `uninstall` | Adds `selene` to `~/.local/bin` and your application menu, or removes it. It never replaces files that aren't its own |
 | `update-drivers` | Installs the drivers from the bundle again |
 | `remove` | Lists the VM's files and deletes them after asking |
 
 Without a desktop session, for example over SSH, `create`, `start` and `stop`
-still work.
+still work. For scripts, every command accepts `--json`.
+
+`stop` first closes the open programs. If one asks about unsaved work, Windows
+keeps running and `stop` names the program.
+
+## Open programs from Linux
+
+`selene` without a command opens [the Selene window](../client/README.md).
+Search for a program and press Enter. Right-click one to pin it. **Settings** in the
+menu changes memory and processors, updates the drivers, and picks another VM. If
+you made your VM before this window existed, choose **I Already Have a VM**.
+
+- **The first program takes about half a minute** if Windows is off. The next ones
+  open in 2 to 3 seconds.
+- **Programs in their own windows and the Windows desktop don't mix.** Windows shows
+  one or the other. While you play or use the desktop, your other programs keep
+  running, and their windows come back when you close it. A program you open
+  meanwhile appears on that desktop.
+- **Closing the Selene window closes nothing in Windows.** Shut Windows down from the
+  button with the moon.
+- **Windows' question about administrator rights fills the screen** until you
+  answer it.
 
 ## Play games
 
@@ -89,7 +116,8 @@ setup/selene play
 
 **Sign in to Steam** on the Windows desktop. If its window isn't open, double-click
 the Steam icon. Setup never asks for that login. It stays in the VM when you stop it, start it or
-update the drivers. Then install a game, and for a DirectX game run:
+update the drivers. Then install a game and open it from the Selene window, which prepares it. Without
+the window, run this for a DirectX game:
 
 ```sh
 setup/selene game 'C:\Program Files (x86)\Steam\steamapps\common\GAME'
@@ -169,6 +197,15 @@ makes its own certificate and destroys the private key right after signing.
 
 ## Known limits
 
+- **Single windows** were tested in KDE's window manager, KWin 6 on Wayland, running
+  hidden with one and with two screens, and FreeRDP 3.33. Other desktops are untested.
+  With several screens, Windows programs ignore the scale of your desktop. FreeRDP
+  must be the X11 version (`xfreerdp3`), which also works on Wayland desktops.
+- **Steam games** were found and prepared in a made-up library. No game was started
+  through a signed-in Steam from the Selene window yet.
+- **Icons in Windows' notification area** don't show with single windows.
+- **If a program has trouble in its own window**, right-click it and choose
+  **Open on the Windows Desktop**.
 - **Tested on one computer** with an AMD Radeon 8060S, QEMU 11.2 and an English
   ISO. NVIDIA, Intel, other languages and other Linux distributions are untested.
 - **The Windows desktop is drawn by the CPU.** Only Vulkan programs, and DirectX

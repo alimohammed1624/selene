@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create and run a Windows 11 VM that uses your Linux GPU through Selene."""
-import argparse, ctypes, datetime, fcntl, hashlib, ipaddress, json, mmap, os, re, secrets, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -23,11 +23,39 @@ Before you start:
 
 
 class Problem(Exception):
-    """Something the user has to know or fix."""
+    """Something the user has to know or fix. The client recognises some by their code."""
+
+    def __init__(self, text, code=None, **details):
+        super().__init__(text)
+        self.details = {"code": code, **details}
 
 
-def say(text):
-    print(text, flush=True)
+class Output:
+    """Text for people or, with --json, one JSON object per line: progress, one
+    result, or an error."""
+    json = False
+
+
+def say(text, kind="progress"):
+    if Output.json:
+        emit(kind, text=text.strip())
+    else:
+        print(text, flush=True)
+
+
+def emit(kind, **fields):
+    try:
+        print(json.dumps({"type": kind, **fields}), flush=True)
+    except BrokenPipeError:         # the client is gone, but what it asked for still gets done
+        sys.stdout = open(os.devnull, "w")
+
+
+def result(text, /, **fields):
+    """The last thing a command says."""
+    if Output.json:
+        emit("result", **fields)
+    elif text:
+        say(text)
 
 
 def size(number):
@@ -45,48 +73,75 @@ class Machine:
     installing, windows (Windows and SSH work) or ready."""
 
     def __init__(self, directory):
-        self.dir = Path(directory).expanduser().absolute()
-        self.config = {}
-        if self.path("config.json").is_file():
-            self.config = json.loads(self.path("config.json").read_text())
+        self.dir = Path(directory).expanduser().resolve()
+        self.config = self.read_config()
 
     def path(self, name):
         return self.dir / name
 
-    def save(self, **changes):
-        self.config.update(changes)
-        new = self.path("config.json.new")
-        new.write_text(json.dumps(self.config, indent=2) + "\n")
-        new.replace(self.path("config.json"))
+    def read_config(self):
+        path = self.path("config.json")
+        return json.loads(path.read_text()) if path.is_file() else {}
 
-    def lock(self):
-        """Keep two commands from changing the same VM at once."""
-        self.locked = open(self.path("lock"), "w")
-        try:
-            fcntl.flock(self.locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Problem("Another selene command is working on this VM. Wait for it to finish.") from None
+    def save(self, **changes):
+        with self.alone("config.lock"):         # another command may have saved something else
+            self.config = {**self.read_config(), **changes}
+            new = self.path("config.json.new")
+            new.write_text(json.dumps(self.config, indent=2) + "\n")
+            new.replace(self.path("config.json"))
+
+    @contextlib.contextmanager
+    def alone(self, name):
+        """Wait until no other command is in a block with this name."""
+        with open(self.path(name), "a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+
+    def lock(self, work="", wait=0):
+        """Keep two commands from changing the same VM at once. Waits up to so
+        many seconds for one that is only starting Windows."""
+        self.locked = open(self.path("lock"), "a+")
+        begin = time.monotonic()
+        # held() takes the lock for a moment too, so one failure means nothing.
+        while not try_lock(self.locked):
+            if time.monotonic() - begin > (wait if self.work() == "start" else 0.5):
+                raise Problem("Another selene command is working on this VM. Wait for it to finish.", "busy")
+            time.sleep(0.05)
+        self.locked.truncate(0)
+        self.locked.write(work)
+        self.locked.flush()
+        self.config = self.read_config()        # it may have changed while this waited
+
+    def work(self):
+        """What the command that holds the lock does: start, stop or something else."""
+        return self.path("lock").read_text() if held(self.path("lock")) else None
 
     def require(self, *stages):
         if not self.config:
-            raise Problem(f"There is no VM in {self.dir}. Create one with: selene create --iso PATH")
+            raise Problem(f"There is no VM in {self.dir}. Create one with: selene create --iso PATH\n"
+                          "If you have one in another directory, name it once with: selene use DIR", "no-vm")
         if self.config["stage"] not in stages:
-            raise Problem("This VM isn't finished yet. Run the same \"selene create\" command again to continue.")
+            raise Problem("This VM isn't finished yet. Run the same \"selene create\" command again to continue.", "unfinished")
 
     def pid(self):
         """The process ID of this VM's QEMU, or None. The ID file may be stale."""
         try:
             pid = int(self.path("qemu.pid").read_text())
             command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        except (OSError, ValueError):
+            named = command[command.index(b"-pidfile") + 1]
+            return pid if os.path.samefile(named, self.path("qemu.pid")) else None     # its path may go through a link
+        except (OSError, ValueError, IndexError):
             return None
-        return pid if os.fsencode(self.path("qemu.pid")) in command else None
 
     def qmp(self, *commands):
         """Send commands to QEMU and return the last answer."""
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(20)
-            sock.connect(short_path(self.path("qmp.sock")))
+            directory = os.open(self.dir, os.O_PATH)    # socket names hold about 100 characters, so go through /proc
+            try:
+                sock.connect(f"/proc/self/fd/{directory}/qmp.sock")
+            finally:
+                os.close(directory)
             stream = sock.makefile("rw")
             stream.readline()
             for name, arguments in (("qmp_capabilities", {}), *commands):
@@ -154,16 +209,31 @@ class Machine:
     # Remote access
 
     def ssh_options(self):
-        return ["-i", self.path("id"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+        return ["-i", self.path("id"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
                 "-o", "HostKeyAlias=selene", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile=\"{self.path('known_hosts')}\"",
                 "-o", "ServerAliveInterval=15", "-o", "LogLevel=ERROR", "-F", "none"]
 
-    def ssh(self, command, timeout=60):
-        """Run a PowerShell command in Windows as administrator."""
-        try:
-            return run("ssh", "-p", self.config["ssh_port"], *self.ssh_options(), "selene@127.0.0.1", command, timeout=timeout)
-        except subprocess.TimeoutExpired as late:
-            return subprocess.CompletedProcess(late.cmd, 255, "", f"no answer after {timeout} s")
+    def ssh(self, command, timeout=60, still_useful=lambda: True):
+        """Run a PowerShell command in Windows as administrator. Gives up early
+        when still_useful says so."""
+        full = ["ssh", "-p", str(self.config["ssh_port"]), *map(str, self.ssh_options()), "selene@127.0.0.1", command]
+        end = time.monotonic() + timeout
+        while True:
+            process = subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            while True:
+                try:
+                    output, errors = process.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() > end or not still_useful():
+                        process.kill()
+                        process.communicate()
+                        return subprocess.CompletedProcess(full, 255, "", f"no answer after {timeout} s")
+            # A busy server closes some connections before the command starts.
+            early = process.returncode == 255 and re.search("kex_exchange_identification|banner exchange|Connection (reset|refused)", errors)
+            if not early or time.monotonic() + 2 > end or not self.pid():
+                return subprocess.CompletedProcess(full, process.returncode, output, errors)
+            time.sleep(1)
 
     def reachable(self):
         return self.ssh("exit 0", 8).returncode == 0
@@ -211,17 +281,29 @@ class Machine:
         return True
 
 
+def try_lock(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def held(path):
+    """Whether a running process holds the lock on this file."""
+    try:
+        with open(path) as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+
+
 def escape(path):
     """QEMU separates options with commas; a doubled comma is a plain one."""
     return str(path).replace(",", ",,")
-
-
-def short_path(path):
-    """Unix socket names hold about 100 characters, so go through /proc for long ones."""
-    if len(os.fsencode(path)) < 100:
-        return str(path)
-    short_path.directory = os.open(path.parent, os.O_PATH)
-    return f"/proc/self/fd/{short_path.directory}/{path.name}"
 
 
 def gpu_options(render_node, hostmem, window=None):
@@ -333,10 +415,15 @@ def check_programs():
         raise Problem(f"These programs are missing: {', '.join(missing)}. {PACKAGES}")
 
 
-def find_freerdp():
-    for name in ("xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp"):
+def find_freerdp(single=False):
+    """The name of FreeRDP's program. Only the X11 one can show single windows."""
+    if single and not os.environ.get("DISPLAY"):
+        raise Problem("Windows programs need X11 or Xwayland to open in their own windows, and this desktop has neither.", "no-desktop")
+    for name in ("xfreerdp3", "xfreerdp") if single else ("xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp"):
         if shutil.which(name) and "version 3." in run(name, "/version").stdout:
             return name
+    if single:
+        raise Problem(f"Single windows need the X11 version of FreeRDP 3 (xfreerdp3), which is missing. {PACKAGES}")
     raise Problem(f"FreeRDP 3 is missing. {PACKAGES}")
 
 
@@ -347,7 +434,7 @@ def iso_tool():
 def check_memory(gigabytes):
     free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
     if free < (gigabytes + 1) * GIB:
-        raise Problem(f"The VM needs {gigabytes} GB of memory, and only {size(free)} is free. Close some programs, or give the VM less with --memory (at least 4).")
+        raise Problem(f"The VM needs {gigabytes} GB of memory, and only {size(free)} is free. Close some programs, or give the VM less with --memory (at least 4).", "memory")
 
 
 def check_disk(directory):
@@ -388,7 +475,7 @@ def warn_disk(sizes):
     for directory, gigabytes in drives.values():
         free = shutil.disk_usage(directory).free
         if free < gigabytes * GIB:
-            say(f"  Note: {directory} has {size(free)} free. The VM pauses if its disk outgrows that.")
+            say(f"  Note: {directory} has {size(free)} free. The VM pauses if its disk outgrows that.", "note")
 
 
 def check_qemu(render_node):
@@ -559,6 +646,8 @@ def create(machine, options):
         raise Problem(f"{machine.dir} already holds other files. Choose an empty or new directory with --dir.")
     if machine.config.get("stage") == "ready":
         raise Problem(f"The VM in {machine.dir} is already finished. Open it with: selene connect")
+    if options.check and machine.config:
+        raise Problem(f"The setup in {machine.dir} has started already. To continue it, run the same command without --check.", "unfinished")
     started = time.monotonic()
     if not machine.config:
         if not options.iso:
@@ -568,11 +657,13 @@ def create(machine, options):
         say("Checking your system")
         found = check_all(options, machine.dir)
         node, gpu = found["gpu"]
-        say(f"  GPU: {gpu}\n  VM:  {options.memory} GB memory, {options.cpus} CPUs, up to {options.disk} GB disk, in {machine.dir}")
+        say(f"  GPU: {gpu}\n  VM:  {options.memory} GB memory, {options.cpus} CPUs, up to {options.disk} GB disk, in {machine.dir}", "summary")
         if games:
-            say(f"  Games disk: up to {options.games_disk} GB, {games}")
+            say(f"  Games disk: up to {options.games_disk} GB, {games}", "summary")
         warn_disk({machine.dir: options.disk, **({games.parent: options.games_disk} if games else {})})
-        say(f"\n{NOTICE}\n")
+        if options.check:
+            return result("Everything is ready", gpu=gpu, notice=NOTICE, dir=str(machine.dir))
+        say(f"\n{NOTICE}\n", "notice")
         confirm("Create the VM?", options.yes)
         options.bundle = find_bundle(options)
         machine.dir.mkdir(parents=True, exist_ok=True)
@@ -582,6 +673,7 @@ def create(machine, options):
         machine.save(stage="installing", iso=str(options.iso), image=image, language=language, memory=options.memory, cpus=options.cpus, disk=options.disk,
                      resolution=options.resolution, hostmem=options.hostmem, render_node=node, firmware=found["firmware"], rdp_listen=options.rdp_listen,
                      games_disk=str(games) if games else None, games_size=options.games_disk)
+        remember_new(machine)
     else:
         machine.lock()
         options.bundle = find_bundle(options)
@@ -593,7 +685,8 @@ def create(machine, options):
     minutes = (time.monotonic() - started) / 60
     used = sum(path.stat().st_blocks * 512 for path in machine.dir.iterdir() if path.is_file())
     say(f"\nReady after {minutes:.0f} minutes, using {size(used)} of disk.\n"
-        f"  Desktop:  selene connect\n  Password: in {machine.path('password')} (user name: selene)")
+        f"  Desktop:  selene connect\n  Password: in {machine.path('password')} (user name: selene)", "summary")
+    result("")
 
 
 def prepare_install(machine):
@@ -641,7 +734,7 @@ def install_windows(machine):
     copying, shown, step, traffic = False, 0, "", None
 
     def report(text):
-        say(f"  {datetime.timedelta(seconds=int(time.monotonic() - begin))}  {text}")
+        say(text if Output.json else f"  {datetime.timedelta(seconds=int(time.monotonic() - begin))}  {text}")
 
     while True:
         for step in re.findall(r"selene: ([^\r\n]+)", machine.path("serial.log").read_bytes().decode(errors="replace"))[shown:]:
@@ -665,6 +758,8 @@ def install_windows(machine):
         now = [drives[name][key] for name in ("windows", "system") for key in ("rd_bytes", "wr_bytes")]
         if now != traffic:
             traffic, active = now, time.monotonic()
+            if Output.json:
+                emit("written", bytes=drives["system"]["wr_bytes"])
         elif time.monotonic() - active > 300:
             picture = machine.picture()
             machine.cut_power()
@@ -728,19 +823,20 @@ def guest_gpu(machine, seconds=20):
         time.sleep(3)
 
 
-def rdp_answers(machine):
+def rdp_answers(machine, attempts=30):
     """Send the first RDP message and look for the answer that asks for NLA."""
     hello = bytes.fromhex("030000130ee000000000000100080003000000")
-    for _ in range(30):
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(1)
         try:
-            with socket.create_connection((connect_address(machine), machine.config["rdp_port"]), 5) as sock:
+            with socket.create_connection((connect_address(machine), machine.config["rdp_port"]), min(attempts, 5)) as sock:
                 sock.sendall(hello)
                 answer = sock.recv(19)
                 if len(answer) == 19 and answer[5] == 0xD0 and answer[11] == 2 and answer[15] in (2, 8):
                     return True
         except OSError:
             pass
-        time.sleep(1)
     return False
 
 
@@ -751,45 +847,93 @@ def connect_address(machine):
 
 def start(machine, _options):
     machine.require("ready")
-    machine.lock()
+    start_if_off(machine)
+    result("Windows is running")
+
+
+def start_if_off(machine):
+    """Start Windows, or wait for another command that is starting it."""
+    machine.lock("start", wait=900)
     ensure_running(machine)
-    say("Windows is running")
+    machine.locked.close()
 
 
 def ensure_running(machine):
-    if not machine.pid():
-        check_kvm()
-        check_memory(machine.config["memory"])
-        say("Starting Windows")
-        machine.boot()
-    elif machine.qmp(("query-status", {}))["status"] == "io-error":
+    if machine.pid() and machine.qmp(("query-status", {}))["status"] == "io-error":
         machine.qmp(("cont", {}))
-    machine.wait_reachable()
+    if machine.pid():
+        try:
+            return machine.wait_reachable()
+        except Problem:
+            if machine.pid():
+                raise
+            # It was shutting down. Start it again.
+    check_kvm()
+    check_memory(machine.config["memory"])
+    say("Starting Windows")
+    machine.boot()
+    return machine.wait_reachable()
 
 
 def stop(machine, options):
     if not machine.config:
         machine.require()
     if not machine.pid():
-        return say("Windows is not running")
+        return result("Windows is not running")
     if options.force:
         machine.cut_power()
-        return say("Power cut")
+        return result("Power cut")
     machine.require("ready", "windows")
-    machine.lock()
+    machine.lock("stop")
+    close_programs(machine)
     say("Shutting Windows down")
     machine.shut_down()
-    say("Windows is off")
+    result("Windows is off")
 
 
-def status(machine, _options):
+def close_programs(machine):
+    """Close what is open, so that programs can ask about unsaved work in their own
+    windows. Windows itself would ask on a screen that nobody may be looking at."""
+    if not machine.config.get("apps_helper"):
+        return
+    asked, end = set(), time.monotonic() + 12
+    while True:
+        left, unknown = {}, None
+        for where in ("windows", "desktop"):
+            try:
+                if found := ask(machine, {"do": "close", "again": where in asked}, where=where)["windows"]:
+                    left[where] = found
+                    if not asked:
+                        say("Closing the open programs")
+                asked.add(where)
+            except Problem as problem:
+                if problem.details["code"] != "signed-out":     # that means there is no such session
+                    unknown = problem
+        if not left and not unknown:
+            return
+        if time.monotonic() > end:
+            if not left:
+                raise Problem(f"Windows keeps running, because it didn't tell whether programs have unsaved work. {unknown} "
+                              "Try again, or cut the power with: selene stop --force", "no-answer")
+            names = [name for found in left.values() for name in found]
+            where = next(iter(left))
+            raise Problem(f"These programs are still open, perhaps with unsaved work: {', '.join(names)}. Close them and try again. "
+                          f"To see them: selene {'windows' if where == 'windows' else 'connect'}. To cut the power: selene stop --force", "programs-open", windows=names, where=where)
+        time.sleep(0.5)
+
+
+def status(machine, options):
+    if options.watch:
+        return watch(machine, options)
+    if Output.json:
+        return result("", **state(machine), **({"gpu": guest_gpu(machine)} if options.gpu and power(machine) == "running" else {}))
     if not machine.config:
         machine.require()
     config, pid = machine.config, machine.pid()
     stages = {"installing": "Windows is not installed yet", "windows": "the drivers are not installed yet"}
     say(f"Directory:  {machine.dir}")
     say(f"State:      {'running' if pid else 'off'}" + (f", {stages[config['stage']]}" if config["stage"] in stages else ""))
-    say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(machine.path('disk.qcow2').stat().st_blocks * 512) if machine.path('disk.qcow2').exists() else 'no'} disk used")
+    say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(disk_used(machine)) if disk_used(machine) else 'no'} disk used")
     if "version" in config:
         say(f"Drivers:    Selene {config['version']} ({config['selene_commit'][:7]})")
     if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
@@ -800,57 +944,547 @@ def status(machine, _options):
         say(f"SSH:        ssh -p {config['ssh_port']} -i {machine.path('id')} selene@127.0.0.1")
 
 
+def disk_used(machine):
+    disk = machine.path("disk.qcow2")
+    return disk.stat().st_blocks * 512 if disk.exists() else 0
+
+
+def power(machine):
+    """off, starting, running, stopping or paused (its drive is full)."""
+    if not machine.pid():
+        return "off"
+    if machine.work() == "stop":
+        return "stopping"
+    if machine.config["stage"] != "ready":
+        return "running"
+    try:
+        if machine.qmp(("query-status", {}))["status"] == "io-error":
+            return "paused"
+    except (Problem, OSError, ValueError):
+        pass
+    return "running" if rdp_answers(machine, 1) else "starting"
+
+
+def state(machine):
+    """What the client shows. It never waits for Windows."""
+    machine = Machine(machine.dir)          # read the settings again
+    config = machine.config
+    memory, cpus = default_hardware()
+    found = {"dir": str(machine.dir), "stage": config.get("stage"), "suggested": {"memory": memory, "cpus": cpus}}
+    if config:
+        found |= {name: config.get(name) for name in ("memory", "cpus", "resolution", "version")}
+        found |= {"power": power(machine), "session": session_info(machine).get("mode"), "disk_used": disk_used(machine), "working": bool(machine.work())}
+    return found
+
+
+def watch(machine, options):
+    """Report the state whenever it changed, until standard input closes."""
+    shown, ready = None, None
+    while True:
+        if not options.dir:
+            machine = Machine(default_directory())      # "selene use" may have changed it
+        now = state(machine)
+        # A Windows that has answered before and stops doing so is shutting down.
+        pid = machine.pid()
+        if now.get("power") == "running":
+            ready = pid
+        elif now.get("power") == "starting" and ready == pid:
+            now["power"] = "stopping"
+        steady = {**now, "disk_used": now.get("disk_used", 0) >> 28}
+        if steady != shown:
+            shown = steady
+            emit("state", **now)
+        if select.select([sys.stdin], [], [], 1)[0] and not os.read(0, 1024):
+            return
+
+
+# --- Remote Desktop sessions -------------------------------------------------
+#
+# Windows keeps the desktop (connect, play) and single programs in their own windows
+# in two sessions of the same user, and Windows Pro shows only one of them at a time.
+# Whoever shows one holds the lock on the file "session". Programs in the other
+# session keep running, and are back when it is shown again.
+
+def session_info(machine):
+    """mode, pid and restore of the command that shows the session, or nothing."""
+    if machine.pid() and held(machine.path("session")):
+        try:
+            return json.loads(machine.path("session").read_text())
+        except ValueError:          # it is being written
+            return {"mode": "starting"}
+    return {}
+
+
+def take_session(machine, mode, restore=False):
+    file = open(machine.path("session"), "a+")
+    end = time.monotonic() + 15
+    while not try_lock(file):
+        if time.monotonic() > end:
+            raise Problem("Another window still shows Windows and doesn't close. Close it and try again.", "busy")
+        time.sleep(0.05)
+    file.truncate(0)
+    file.write(json.dumps({"mode": mode, "pid": os.getpid(), "restore": restore}))
+    file.flush()
+    return file
+
+
+def end_session(machine):
+    """Close the window that shows the session. Programs in Windows keep running."""
+    if not (pid := session_info(machine).get("pid")):
+        return
+    os.kill(pid, signal.SIGTERM)
+    end = time.monotonic() + 10
+    while session_info(machine).get("pid") == pid:
+        if time.monotonic() > end:
+            raise Problem("Another window still shows Windows and doesn't close. Close it and try again.", "busy")
+        time.sleep(0.05)
+
+
+class Session:
+    """A FreeRDP that ends together with this program, or when end_session asks."""
+
+    def __init__(self, machine, title, name, *options, log=None):
+        single = name == "selene-windows"
+        client = find_freerdp(single)
+        if not rdp_answers(machine):
+            raise Problem("Remote Desktop doesn't answer in the VM. Try: selene status", "no-answer")
+        arguments = [f"/v:{connect_address(machine)}:{machine.config['rdp_port']}", "/u:selene", f"/p:{machine.path('password').read_text().strip()}",
+                     f"/cert:fingerprint:sha256:{prepare_session(machine, single)}", "/auth-pkg-list:none,ntlm", f"/t:{title}", f"/client-hostname:{name}", "+clipboard",
+                     "/network:lan", "/gfx:AVC444", *options]
+        self.ended = False
+        signal.signal(signal.SIGTERM, self.end)
+        # Arguments go through standard input: other users can read a program's command line.
+        # Without a Kerberos configuration, it can't ask a server on the internet about the user name.
+        self.process = subprocess.Popen([client, "/args-from:stdin"], stdin=subprocess.PIPE, stdout=log, stderr=log, text=True,
+                                        env={**os.environ, "KRB5_CONFIG": "/dev/null"}, preexec_fn=die_with_parent)
+        try:
+            self.process.stdin.write("\n".join(arguments) + "\n")
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass                    # its exit code tells why
+        if self.ended:
+            self.process.terminate()
+
+    def end(self, *_signal):
+        self.ended = True
+        if hasattr(self, "process"):
+            self.process.terminate()
+
+    def wait(self):
+        """How the session ended: closed, signed out, elsewhere or an exit code."""
+        code = self.process.wait()
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)       # there is nothing left to close first
+        if self.ended or code in (0, 1, 11, 13):
+            return "closed"
+        return {2: "signed out", 12: "signed out", 5: "elsewhere"}.get(code, code)
+
+
+def die_with_parent():
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)          # PR_SET_PDEATHSIG
+
+
+def prepare_session(machine, single):
+    """Disconnect the other session, because Windows would ask on a screen of its own
+    whether that is all right. Returns the fingerprint of Windows' Remote Desktop
+    certificate: Windows makes a new one now and then, so ask for it over SSH."""
+    # Windows signs the user in when it starts. Don't get in the way of that, or of any
+    # other sign-in that is under way (userinit runs until the desktop is there).
+    command = ("function Sessions { $single = @((Get-Process rdpinit -ErrorAction SilentlyContinue).SessionId); "
+               f"if ({'$false' if single else '$true'}) {{ $single }} else {{ (Get-Process explorer -ErrorAction SilentlyContinue).SessionId | Where-Object {{ $single -notcontains $_ }} }} }}; "
+               f"for ($i = 0; {'$true' if single else '$false'} -and $i -lt 200 -and -not (Sessions) -and "
+               "((Get-Process userinit -ErrorAction SilentlyContinue) -or [Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency -lt 60); $i++) { Start-Sleep -Milliseconds 300 }; "
+               "Sessions | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { tsdiscon $_ 2>$null }; "
+               "$h = (Get-CimInstance -Namespace root/cimv2/TerminalServices Win32_TSGeneralSetting).SSLCertificateSHA1Hash; "
+               "$c = Get-ChildItem \"Cert:\\LocalMachine\\Remote Desktop\", Cert:\\LocalMachine\\My | Where-Object Thumbprint -eq $h; "
+               "$s = [Security.Cryptography.SHA256]::Create(); -join ($s.ComputeHash($c.RawData) | ForEach-Object { '{0:x2}' -f $_ })")
+    for _ in range(3):              # parts of Windows may still be starting
+        answer = machine.ssh(command, 150)
+        if re.fullmatch(r"[0-9a-f]{64}", answer.stdout.strip()):
+            return answer.stdout.strip()
+        time.sleep(2)
+    raise Problem(f"Windows did not answer over SSH, so its identity can't be checked. Try: selene status\n{windows_error(answer)}", "no-answer")
+
+
 def connect(machine, options):
     options.freerdp += ["+dynamic-resolution"]
     options.freerdp += ["/sound"]
-    desktop(machine, [1920, 1080] if options.full_screen else [1600, 900], options)
+    desktop(machine, "desktop", [1920, 1080] if options.full_screen else [1600, 900], options)
 
 
 def play(machine, options):
+    app = find_app(machine, options.app) if options.app else None
     if options.window:
         return play_window(machine, options)
     say("Ctrl+Alt+Enter switches full screen on and off")
     # The VM's own sound card plays here directly: 25 ms behind instead of 190 over Remote Desktop.
     options.freerdp += ["/smart-sizing", "/audio-mode:server"]
-    desktop(machine, machine.config.get("resolution"), options, gamepad=True)
+    desktop(machine, "play", machine.config.get("resolution"), options, app)
 
 
-def desktop(machine, screen, options, gamepad=False):
+def desktop(machine, mode, screen, options, app=None):
     """Open a Remote Desktop session with FreeRDP and wait until it closes."""
     machine.require("ready")
     require_desktop()
-    client = find_freerdp()
-    if not machine.pid():
-        machine.lock()
-        ensure_running(machine)
+    find_freerdp()
+    start_if_off(machine)
+    before = session_info(machine)
+    # Single windows come back when this one closes.
+    restore = before.get("mode") == "windows" or before.get("restore", False)
+    if before.get("mode") == "windows":
+        say("Programs in their own windows keep running, and come back when you close this desktop")
+    end_session(machine)
+    taken = take_session(machine, mode, restore)
+    log = open(machine.path("session.log"), "w") if Output.json else None       # FreeRDP's own messages are no JSON
+    session = Session(machine, "Windows (Selene)", f"selene-{mode}", f"/size:{screen[0]}x{screen[1]}", *(["/f"] if options.full_screen else []), *options.freerdp, log=log)
+    pad = gamepad_bridge(machine, options) if mode == "play" else None
+    try:
+        if app:
+            open_in_session(machine, app, mode, session.process)
+        else:
+            result("", where=mode)
+        ending = session.wait()
+        replaced = session.ended
+    except KeyboardInterrupt:       # Ctrl+C closes it like its window's button
+        ending, replaced = "closed", False
+    finally:
+        session.end()
+        if pad:
+            pad.terminate()
+        taken.close()
+    if ending == "elsewhere":
+        say("Windows was opened from another place, so this window closed")
+    elif restore and not replaced and ending != "signed out" and machine.pid():
+        show_windows(machine)
+    if isinstance(ending, int):
+        raise Problem(f"FreeRDP stopped with code {ending}.", "freerdp")
+
+
+def windows(machine, _options):
+    machine.require("ready")
+    require_desktop()
+    start_if_off(machine)
+    ensure_helper(machine)
+    end_session(machine)
+    connect_windows(machine)
+    result("Open programs are in their own windows")
+
+
+def show_windows(machine):
+    """Leave a process behind that shows programs in their own windows."""
+    with open(machine.path("session.log"), "w") as log:
+        subprocess.Popen([sys.executable, HERE / "selene", "hold", "--dir", machine.dir], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def hold(machine, _options):
+    """Show single programs until the session ends or is wanted elsewhere. The
+    connection starts only the helper, which opens the programs."""
+    taken = take_session(machine, "windows")
+    failures, vm, store = [], machine.pid(), StoreWindows()
+    while vm and machine.pid() == vm:
+        # The VM's own sound card, as in play: sound doesn't stop when the session changes hands.
+        session = Session(machine, "Selene", "selene-windows", "/app:program:||selene-apps", "/audio-mode:server", *screen_options())
+        while session.process.poll() is None:
+            store.check()
+            time.sleep(1)
+        ending = session.wait()
+        if not isinstance(ending, int):
+            break
+        failures = [*(moment for moment in failures if moment > time.monotonic() - 60), time.monotonic()]
+        say(f"FreeRDP stopped with code {ending}")
+        if len(failures) > 3:
+            raise Problem(f"FreeRDP stopped with code {ending}.", "freerdp")
+        time.sleep(1)
+    taken.close()
+
+
+class StoreWindows:
+    """Lists windows of Store apps in the taskbar. FreeRDP treats them like dialogs
+    and hides them, because Windows creates them that way."""
+
+    def __init__(self):
+        word, pointer = ctypes.c_ulong, ctypes.c_void_p
+        self.x11 = ctypes.CDLL("libX11.so.6")               # FreeRDP uses it too
+        self.x11.XOpenDisplay.restype = pointer
+        self.x11.XDefaultRootWindow.restype = self.x11.XInternAtom.restype = word
+        self.x11.XInternAtom.argtypes = pointer, ctypes.c_char_p, ctypes.c_int
+        self.x11.XDefaultRootWindow.argtypes = self.x11.XFlush.argtypes = [pointer]
+        self.x11.XFree.argtypes = [pointer]
+        self.x11.XSendEvent.argtypes = pointer, word, ctypes.c_int, ctypes.c_long, pointer
+        self.x11.XGetWindowProperty.argtypes = pointer, word, word, ctypes.c_long, ctypes.c_long, ctypes.c_int, word, *[pointer] * 5
+        self.ignore = ctypes.CFUNCTYPE(ctypes.c_int, pointer, pointer)(lambda *_: 0)
+        self.x11.XSetErrorHandler(self.ignore)              # a window may close at any time
+        self.display = self.x11.XOpenDisplay(None)
+        self.root = self.x11.XDefaultRootWindow(self.display) if self.display else 0
+
+    def atom(self, name):
+        return self.x11.XInternAtom(self.display, name.encode(), 0)
+
+    def read(self, window, name, most=4096):
+        """A property as numbers, or as text if it is made of bytes."""
+        kind, count, rest, width, data = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_int(), ctypes.c_void_p()
+        self.x11.XGetWindowProperty(self.display, window, self.atom(name), 0, most, 0, 0, *map(ctypes.byref, (kind, width, count, rest, data)))
+        if not data:
+            return []
+        found = ctypes.string_at(data, count.value) if width.value == 8 else ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[:count.value]
+        self.x11.XFree(data)
+        return found
+
+    def ask(self, window, name, *values):
+        """Send a request about a window to the window manager."""
+        message = (ctypes.c_long * 24)(33, 0, 1, 0, window, self.atom(name), 32, *values)       # XClientMessageEvent
+        self.x11.XSendEvent(self.display, self.root, 0, 3 << 19, message)
+
+    def check(self):
+        if not self.display:
+            return
+        hidden = self.atom("_NET_WM_STATE_SKIP_TASKBAR")
+        for window in self.read(self.root, "_NET_CLIENT_LIST"):
+            if ((self.read(window, "WM_CLASS") or b"").startswith(b"RAIL\0") and hidden in self.read(window, "_NET_WM_STATE")
+                    and not self.read(window, "WM_TRANSIENT_FOR") and self.read(window, "_NET_WM_NAME")):
+                self.ask(window, "_NET_WM_STATE", 0, hidden, self.atom("_NET_WM_STATE_SKIP_PAGER"), 1)
+        self.x11.XFlush(self.display)
+
+
+def screen_options():
+    """Use all screens, or draw at the size of other X11 programs on the only one.
+    FreeRDP can't do both: windows on a second screen stay black without /multimon,
+    and with it Windows ignores the scale."""
+    if len(re.findall(r"\d+x\d+", run(find_freerdp(single=True), "/list:monitor").stdout)) > 1:
+        return ["/multimon"]
+    if shutil.which("xrdb") and (found := re.search(r"^Xft\.dpi:\s*(\d+)", run("xrdb", "-query").stdout, re.MULTILINE)):
+        percent = min(500, round(int(found[1]) / 96 * 100))
+        if percent > 100:
+            return [f"/scale-desktop:{percent}", f"/scale-device:{min((100, 140, 180), key=lambda step: abs(step - percent))}"]
+    return []
+
+
+def shown(machine, mode, process=None):
+    """Tells whether this mode's window is still there, or about to be."""
+    begin, seen = time.monotonic(), False
+
+    def check():
+        nonlocal seen
+        active = process.poll() is None if process else session_info(machine).get("mode") == mode
+        seen |= active
+        return active or not process and not seen and time.monotonic() - begin < 15
+    return check
+
+
+# --- Programs in Windows -------------------------------------------------------
+
+def helper_version():
+    return hashlib.sha256(b"".join((HERE / "guest" / name).read_bytes() for name in ("selene-apps.cs", "install-apps.ps1"))).hexdigest()[:16]
+
+
+def ensure_helper(machine):
+    """Install the program in Windows that lists and opens the others."""
+    if machine.config.get("apps_helper") == helper_version():
+        return
+    with machine.alone("helper.lock"):
+        if machine.read_config().get("apps_helper") != helper_version():
+            install_helper(machine)
+
+
+def install_helper(machine):
+    say("Preparing Windows to show single programs")
+    answer = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/selene-apps.cs", HERE / "guest/install-apps.ps1",
+                 "selene@127.0.0.1:C:/Program Files/Selene/")
+    if answer.returncode == 0:
+        answer = machine.ssh("powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Selene\\install-apps.ps1\"; exit $LASTEXITCODE", 300)
+    if answer.returncode:
+        raise Problem(f"Windows could not be prepared to show single programs: {windows_error(answer)}", "helper")
+    machine.save(apps_helper=helper_version())
+
+
+def ask(machine, request, seconds=30, where=None, still_useful=None, patience=90):
+    """Send one request to the helper in the Windows session of single windows or
+    of the desktop, or to any if it doesn't matter. With still_useful, wait for
+    that session's helper as long as this says yes, at most for patience seconds."""
+    text = base64.b64encode(json.dumps(request).encode()).decode()
+    names = ", ".join(f"'{name}'" for name in ([where] if where else ["windows", "desktop"]))
+    # The helper starts with each session. Start it again if someone ended it.
+    missing = f"if ($i -gt {patience * 3}) {{ exit 7 }}" if still_useful else "exit 7" if where else "if ($i -gt 30) { exit 7 }; if (-not $i) { Start-ScheduledTask 'Selene apps' }"
+    answer = machine.ssh("$ErrorActionPreference='Stop'; for ($i = 0; -not $n; $i++) { $all = [IO.Directory]::GetFiles('\\\\.\\pipe\\'); "
+                         f"$n = {names} | Where-Object {{ $all -contains \"\\\\.\\pipe\\selene-apps-$_\" }} | Select-Object -First 1; "
+                         f"if (-not $n) {{ {missing}; Start-Sleep -Milliseconds 300 }} }}; "
+                         "$p = New-Object IO.Pipes.NamedPipeClientStream '.', \"selene-apps-$n\", 'InOut'; $p.Connect(5000); "
+                         f"$w = New-Object IO.StreamWriter $p; $w.WriteLine('{text}'); $w.Flush(); [Console]::Out.Write((New-Object IO.StreamReader $p).ReadToEnd())",
+                         seconds + 30, still_useful or (lambda: True))
+    try:
+        reply = json.loads(answer.stdout)
+    except ValueError:
+        if answer.returncode == 7:
+            raise Problem("Nobody is signed in to Windows, so programs can't be listed or opened. Restart Windows to sign in.", "signed-out") from None
+        if still_useful and not still_useful():
+            log = machine.path("session.log")
+            raise Problem(f"The connection to Windows closed before the program could open. Details are in {log}", "freerdp") from None
+        raise Problem(f"Windows did not answer: {windows_error(answer)}", "no-answer") from None
+    if "error" in reply:
+        raise Problem(f"Windows says: {reply['error']}", "windows")
+    return reply
+
+
+def saved(machine, name, default):
+    try:
+        return json.loads(machine.path(name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(machine, name, value):
+    new = machine.path(f"{name}.{os.getpid()}")
+    new.write_text(json.dumps(value, indent=1) + "\n")
+    new.replace(machine.path(name))
+
+
+def save_icon(machine, picture):
+    """Keep a picture from Windows and return its file name."""
+    if not picture:
+        return None
+    data = base64.b64decode(picture)
+    name = f"{hashlib.sha256(data).hexdigest()[:24]}.png"
+    machine.path("icons").mkdir(exist_ok=True)
+    if not machine.path("icons").joinpath(name).exists():
+        machine.path("icons").joinpath(name).write_bytes(data)
+    return name
+
+
+def known_apps(machine):
+    """Programs from the last look into Windows, and those the user added."""
+    found = [*saved(machine, "apps.json", []), *saved(machine, "added.json", [])]
+    return [{**app, "icon": str(machine.path("icons") / app["icon"]) if app.get("icon") else None} for app in found]
+
+
+def refresh_apps(machine):
+    ensure_helper(machine)
+    say("Asking Windows for its programs")
+    found = ask(machine, {"do": "list"}, 120)["apps"]
+    for app in found:
+        app["icon"] = save_icon(machine, app["icon"])
+    save_json(machine, "apps.json", sorted(found, key=lambda app: app["name"].casefold()))
+    used = {app.get("icon") for app in [*found, *saved(machine, "added.json", [])]}
+    for path in machine.path("icons").glob("*.png"):
+        if path.name not in used:
+            path.unlink()
+
+
+def apps(machine, options):
+    machine.require("ready")
+    if options.refresh or not (Output.json or machine.path("apps.json").exists()):
+        start_if_off(machine)
+        refresh_apps(machine)
+    found = known_apps(machine)
+    if Output.json:
+        return result("", apps=found, known=machine.path("apps.json").exists())
+    for app in found:
+        say(f"{app['kind']:<8} {app['name']}" + ({True: "  (prepared for your GPU)", False: "  (not prepared)"}.get(app.get("prepared"), "")))
+
+
+def find_app(machine, wanted):
+    """A known program by its ID or name, or one by its path in Windows."""
+    known = known_apps(machine)
+    for matches in (lambda app: app["id"] == wanted, lambda app: app["name"].casefold() == wanted.casefold(), lambda app: wanted.casefold() in app["name"].casefold()):
+        found = [app for app in known if matches(app)]
+        if found and (len(found) == 1 or len({app["name"] for app in found}) == 1):
+            return found[0]
+        if found:
+            raise Problem(f"Several programs match \"{wanted}\": {', '.join(app['name'] for app in found)}. Name one of them.", "several")
+    if re.match(r"[A-Za-z]:[\\/]|\\\\|%", wanted):
+        return {"id": f"path:{wanted}", "name": re.split(r"[\\/]", wanted)[-1], "kind": "program", "target": wanted}
+    raise Problem(f"Selene knows no program named \"{wanted}\". See the list with: selene apps --refresh", "unknown-app")
+
+
+def launch_target(app):
+    kind, _, rest = app["id"].partition(":")
+    return {"app": f"shell:AppsFolder\\{rest}", "steam": f"steam://rungameid/{rest}"}.get(kind) or app["target"]
+
+
+def open_in_session(machine, app, mode, process=None, patience=90):
+    """Open a program in the session that this mode's window shows, once it does."""
+    # A game may take long to show a window, but its window is not hidden meanwhile.
+    seconds = 10 if app["kind"] == "game" else 25
+    answer = ask(machine, {"do": "open", "client": f"selene-{mode}", "target": launch_target(app), "arguments": app.get("arguments", ""), "wait": seconds},
+                 seconds + 90, "windows" if mode == "windows" else "desktop", shown(machine, mode, process), patience)
+    if answer.get("cancelled"):
+        return result("Windows asked whether to allow this program, and the answer was no", id=app["id"], cancelled=True)
+    return result(f"{app['name']} is open" if answer["window"] else f"{app['name']} has not shown a window yet", id=app["id"], window=answer["window"], where=mode)
+
+
+def open_app(machine, options):
+    machine.require("ready")
+    require_desktop()
+    app = find_app(machine, options.app)
+    game = app["kind"] == "game"
+    # Steam starts games on the desktop where it runs itself.
+    on_desktop = game or options.play or app.get("target", "").lower().endswith("\\steam.exe")
+    mode = session_info(machine).get("mode")
+    if not mode or on_desktop or machine.config.get("apps_helper") != helper_version():
+        start_if_off(machine)
+        machine.lock("start", wait=300)         # one at a time prepares Windows and connects
+        ensure_helper(machine)
+        if game and not options.as_is:
+            prepare_game(machine, app)
+        mode = session_info(machine).get("mode")
+        if not mode and not on_desktop:
+            mode = connect_windows(machine)
         machine.locked.close()
-    if not rdp_answers(machine):
-        raise Problem("Remote Desktop doesn't answer in the VM. Try: selene status")
-    # Windows makes a new certificate now and then, so ask for it over SSH.
-    result = machine.ssh("$h = (Get-CimInstance -Namespace root/cimv2/TerminalServices Win32_TSGeneralSetting).SSLCertificateSHA1Hash; "
-                         "$c = Get-ChildItem \"Cert:\\LocalMachine\\Remote Desktop\", Cert:\\LocalMachine\\My | Where-Object Thumbprint -eq $h; "
-                         "$s = [Security.Cryptography.SHA256]::Create(); -join ($s.ComputeHash($c.RawData) | ForEach-Object { '{0:x2}' -f $_ })")
-    if not re.fullmatch(r"[0-9a-f]{64}", result.stdout.strip()):
-        raise Problem("Windows did not answer over SSH, so its identity can't be checked. Try: selene status")
-    arguments = [f"/v:{connect_address(machine)}:{machine.config['rdp_port']}", "/u:selene", f"/p:{machine.path('password').read_text().strip()}",
-                 f"/cert:fingerprint:sha256:{result.stdout.strip()}", "/auth-pkg-list:none,ntlm", "/t:Windows (Selene)", "+clipboard",
-                 "/network:lan", "/gfx:AVC444", f"/size:{screen[0]}x{screen[1]}", *(["/f"] if options.full_screen else []), *options.freerdp]
-    pad = gamepad_bridge(machine, options) if gamepad else None
-    # Arguments go through standard input: other users can read a program's command line.
-    # Without a Kerberos configuration, it can't ask a server on the internet about the user name.
-    done = subprocess.run([client, "/args-from:stdin"], check=False, input="\n".join(arguments) + "\n", text=True,
-                          env={**os.environ, "KRB5_CONFIG": "/dev/null"})
-    if pad:
-        pad.terminate()
-    if done.returncode not in (0, 1, 2, 11, 12, 13):        # the ways a session ends normally
-        raise Problem(f"FreeRDP stopped with code {done.returncode}.")
+    # What is open for games stays: another game may be running in it.
+    if on_desktop and mode != "play":
+        options.app, options.window, options.full_screen, options.gamepad, options.freerdp = app["id"], False, False, None, []
+        return play(machine, options)
+    try:
+        return open_in_session(machine, app, mode, patience=5)
+    except Problem as problem:
+        if mode != "windows" or problem.details["code"] not in ("signed-out", "freerdp"):
+            raise
+    # The session closed just now, or its helper ended, for example because it was
+    # updated. Every new connection starts it.
+    end_session(machine)
+    return open_in_session(machine, app, connect_windows(machine))
+
+
+def connect_windows(machine):
+    find_freerdp(single=True)
+    say("Connecting to Windows")
+    for patience in (45, 90):
+        show_windows(machine)
+        try:
+            ask(machine, {"do": "hello", "client": "selene-windows"}, 90, "windows", shown(machine, "windows"), patience)
+            break
+        except Problem as problem:
+            if patience == 90 or problem.details["code"] != "signed-out":
+                raise
+        # A slow sign-in got in the way, and Windows now asks which session to keep.
+        end_session(machine)
+    return "windows"
+
+
+def add(machine, options):
+    machine.require("ready")
+    start_if_off(machine)
+    ensure_helper(machine)
+    about = ask(machine, {"do": "describe", "path": options.path})
+    app = {"id": f"path:{about['path']}", "name": options.name or about["name"], "kind": "game" if options.game else "program", "target": about["path"],
+           "icon": save_icon(machine, about["icon"]), "arguments": options.arguments, "added": True, **({"prepared": False} if options.game else {})}
+    save_json(machine, "added.json", [*(old for old in saved(machine, "added.json", []) if old["id"] != app["id"]), app])
+    result(f"Added {app['name']}", id=app["id"])
+
+
+def forget(machine, options):
+    machine.require("ready")
+    app = find_app(machine, options.app)
+    left = [old for old in saved(machine, "added.json", []) if old["id"] != app["id"]]
+    if len(left) == len(saved(machine, "added.json", [])):
+        raise Problem(f"{app['name']} is not one of the programs you added.")
+    save_json(machine, "added.json", left)
+    result(f"Removed {app['name']} from the list. The program itself stays in Windows")
 
 
 def play_window(machine, options):
     """Show the VM's own screen in a QEMU window, with a captured mouse."""
     machine.require("ready")
     require_desktop()
-    machine.lock()
+    machine.lock("start")
     if machine.pid():
         say("Windows is running without a window, so it has to restart. Programs that are open in it will close.")
         confirm("Restart Windows?", options.yes)
@@ -861,18 +1495,20 @@ def play_window(machine, options):
         "Shut down from the Windows start menu when you are done.")
     machine.boot(window="gtk,gl=on,window-close=off,show-menubar=off," + ("full-screen=on,zoom-to-fit=on" if options.full_screen else "zoom-to-fit=off"))
     machine.locked.close()      # so that "selene stop" works meanwhile
+    taken = take_session(machine, "play")
     # Games that turn the view need a mouse that reports movement, not positions.
     machine.qmp(("device_del", {"id": "pointer"}), ("device_add", {"driver": "usb-mouse", "id": "mouse", "bus": "usb.0"}))
     pad = gamepad_bridge(machine, options)
     machine.wait_stopped(float("inf"))
     if pad:
         pad.terminate()
-    say("Windows is off")
+    taken.close()
+    result("Windows is off")
 
 
 def require_desktop():
     if not os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
-        raise Problem("There is no desktop to open a window on. Run this in a terminal on your desktop, not over SSH.")
+        raise Problem("There is no desktop to open a window on. Run this in a terminal on your desktop, not over SSH.", "no-desktop")
 
 
 def gamepad_bridge(machine, options):
@@ -883,36 +1519,80 @@ def gamepad_bridge(machine, options):
 
 def install_steam(machine, _options):
     machine.require("ready")
-    ensure_running(machine)
+    start_if_off(machine)
     say("Downloading Steam from Valve and installing it. This takes 5 minutes, or longer on a slow connection")
-    result = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/install-steam.ps1", "selene@127.0.0.1:C:/Program Files/Selene/")
-    if result.returncode == 0:
-        result = machine.ssh("powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Selene\\install-steam.ps1\"; exit $LASTEXITCODE", 4 * 3600)
-    if result.returncode:
-        raise Problem(f"Steam could not be installed: {windows_error(result)}")
-    say("Steam is installed. To sign in, run \"selene play\" and double-click the Steam icon if its window isn't open")
+    answer = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/install-steam.ps1", "selene@127.0.0.1:C:/Program Files/Selene/")
+    if answer.returncode == 0:
+        answer = machine.ssh("powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Selene\\install-steam.ps1\"; exit $LASTEXITCODE", 4 * 3600)
+    if answer.returncode:
+        raise Problem(f"Steam could not be installed: {windows_error(answer)}")
+    result("Steam is installed. To sign in, run \"selene play\" and double-click the Steam icon if its window isn't open")
 
 
 def windows_error(result):
     """PowerShell's message without the lines about where it happened."""
     text = re.split(r"\r?\nAt ", result.stderr.strip() or result.stdout.strip())[0]
+    text = re.sub(r"^\s*([A-Z]\w+-\w+|\S*\.ps1) : ", "", text)      # the command that failed says nothing to the user
     return " ".join(text.split())
 
 
 def game(machine, options):
     """Run the bundle's Direct3D helper on a game's folder."""
     machine.require("ready")
-    ensure_running(machine)
+    start_if_off(machine)
+    app = find_app(machine, options.path) if options.path.startswith(("steam:", "path:")) else None
+    if app:
+        path = prepared_folder(machine, app) or app["target"]
+    else:
+        path = options.path
+    text = direct3d(machine, path, "Remove" if options.undo else "Status" if options.status else None)
+    note_prepared(machine, path, options, app)
+    result(text, text=text)
+
+
+def direct3d(machine, path, action=None):
     folder = "$env:ProgramFiles\\Selene\\components\\d3d"
-    action = " -Remove" if options.undo else " -Status" if options.status else ""
-    path = options.path.replace("'", "''")
-    result = machine.ssh(f"if (-not (Test-Path \"{folder}\")) {{ exit 9 }}; "
-                         f"powershell -NoProfile -ExecutionPolicy Bypass -File \"{folder}\\selene-d3d.ps1\" '{path}' -Source \"{folder}\\x64\"{action}; exit $LASTEXITCODE", 300)
-    if result.returncode == 9:
-        raise Problem("The driver bundle in this VM has no Direct3D layers. Run scripts/build-d3d.sh and setup/bundle.sh, then: selene update-drivers")
-    if result.returncode:
-        raise Problem(windows_error(result) or "The helper failed.")
-    say(result.stdout.strip())
+    quoted = path.replace("'", "''")
+    answer = machine.ssh(f"if (-not (Test-Path \"{folder}\")) {{ exit 9 }}; "
+                         f"powershell -NoProfile -ExecutionPolicy Bypass -File \"{folder}\\selene-d3d.ps1\" '{quoted}' -Source \"{folder}\\x64\"{f' -{action}' if action else ''}; exit $LASTEXITCODE", 300)
+    if answer.returncode == 9:
+        raise Problem("The driver bundle in this VM has no Direct3D layers. Run scripts/build-d3d.sh and setup/bundle.sh, then: selene update-drivers", "no-direct3d")
+    if answer.returncode:
+        if "Several programs" in answer.stderr:
+            # PowerShell breaks long lines anywhere, so join them before looking for paths.
+            programs = re.findall(r"[A-Za-z]:\\[^\r\n]*?\.exe", re.sub(r"\r?\n(?! )", "", answer.stderr.split("At ")[0]))[:30]
+            raise Problem("This folder has several programs. Name the one that draws the game:\n" + "\n".join(f"  {program}" for program in programs), "several-programs", programs=programs)
+        raise Problem(windows_error(answer) or "The helper failed.", "direct3d")
+    return answer.stdout.strip()
+
+
+def prepared_folder(machine, app):
+    """The folder of this game that already has the DirectX layers, or None."""
+    ensure_helper(machine)
+    return next(iter(ask(machine, {"do": "prepared", "path": app["target"]}, 60)["folders"]), None)
+
+
+def prepare_game(machine, app):
+    """Make a game's DirectX use the host's GPU, unless it already does."""
+    folder = prepared_folder(machine, app)
+    if folder and not re.search("missing|replaced", direct3d(machine, folder, "Status")):
+        return
+    say(f"Adding DXVK and vkd3d-proton to {app['name']}, so that DirectX uses your GPU. To undo it later: selene game --undo \"{app['id']}\"")
+    direct3d(machine, folder or app["target"])
+    note_prepared(machine, app["target"], argparse.Namespace(undo=False, status=False), app)
+
+
+def note_prepared(machine, path, options, wanted=None):
+    """Keep the list of programs right without asking Windows for all of it."""
+    if options.status:
+        return
+    for name in ("apps.json", "added.json"):
+        known = saved(machine, name, [])
+        for app in known:
+            if app["kind"] == "game" and (wanted and app["id"] == wanted["id"] or (path + "\\").casefold().startswith((app["target"] + "\\").casefold())):
+                app["prepared"] = not options.undo
+        if known:
+            save_json(machine, name, known)
 
 
 def settings(machine, options):
@@ -922,14 +1602,17 @@ def settings(machine, options):
     if not changed:
         raise Problem("Name what to change, for example: selene settings --memory 16. \"selene status\" shows the settings.")
     machine.save(**changed)
-    say("Saved." + (" The change takes effect after: selene stop, selene start" if machine.pid() else ""))
+    result("Saved." + (" The change takes effect after: selene stop, selene start" if machine.pid() else ""), restart=bool(machine.pid()))
 
 
 def update_drivers(machine, options):
     machine.require("ready")
-    machine.lock()
+    machine.lock("update")
+    if machine.pid() and machine.config.get("apps_helper"):
+        machine.wait_reachable()
+        close_programs(machine)     # Windows restarts
     install_drivers(machine, find_bundle(options))
-    say("The drivers are up to date")
+    result("The drivers are up to date")
 
 
 def remove(machine, options):
@@ -939,22 +1622,182 @@ def remove(machine, options):
         raise Problem("Windows is running. Stop it first with: selene stop")
     machine.lock()
     names = ["disk.qcow2", "vars.fd", "answers.iso", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
-             "qmp.sock", "gamepad.sock", "screen.png", "lock", "config.json.new", "config.json"]
+             "qmp.sock", "gamepad.sock", "screen.png", "session", "session.log", "apps.json", "added.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
+    icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]
     if (games := machine.config.get("games_disk")) and os.path.lexists(games):
         present.insert(0, Path(games))
     say(f"This deletes the VM in {machine.dir}, with Windows and every file in it:")
     for path in present:
         say(f"  {size(path.lstat().st_blocks * 512):>9}  {path.name if path.parent == machine.dir else path}")
+    if icons:
+        say(f"  and {len(icons)} pictures of programs in icons")
     confirm("Delete it for good?", options.yes)
     shutil.rmtree(machine.path("answers"), ignore_errors=True)
-    for path in present:
+    for path in [*icons, *present]:
         path.unlink()
     try:
+        if machine.path("icons").is_dir():
+            machine.path("icons").rmdir()
         machine.dir.rmdir()
         say("Deleted")
     except OSError:
         say(f"Deleted. {machine.dir} holds other files, so it stays")
+    if default_directory().resolve() == machine.dir:
+        remember(None)
+
+
+# --- This computer: which VM, and the client --------------------------------------
+
+def xdg(variable, fallback):
+    return Path(os.environ.get(variable) or Path.home() / fallback)
+
+
+def default_directory():
+    """The remembered VM, or where "create" puts the first one."""
+    try:
+        return Path(json.loads((xdg("XDG_CONFIG_HOME", ".config") / "selene/config.json").read_text())["vm"])
+    except (OSError, ValueError, KeyError):
+        return xdg("XDG_DATA_HOME", ".local/share") / "selene/windows"
+
+
+def remember(directory):
+    settings_file = xdg("XDG_CONFIG_HOME", ".config") / "selene/config.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    new = settings_file.with_suffix(".new")
+    new.write_text(json.dumps({"vm": str(directory)} if directory else {}, indent=2) + "\n")
+    new.replace(settings_file)
+
+
+def remember_new(machine):
+    """A new VM becomes the default, unless there is one that works already."""
+    if default_directory().resolve() == machine.dir or not (default_directory() / "config.json").is_file():
+        remember(machine.dir)
+    else:
+        say(f"  Other commands still use the VM in {default_directory()}. To change that: selene use {machine.dir}", "note")
+
+
+def use(machine, options):
+    if options.directory:
+        machine = Machine(options.directory)
+        if not {"stage", "firmware", "memory"} <= machine.config.keys():
+            raise Problem(f"There is no Selene VM in {machine.dir}. Choose the directory that holds its config.json.", "no-vm")
+        remember(machine.dir)
+    result(f"Selene uses the VM in {machine.dir}", dir=str(machine.dir))
+
+
+def find_client():
+    """The client you built, or the published one, which is downloaded once."""
+    built = HERE.parent / "build/client/selene-client"
+    if built.is_file():
+        return built
+    try:
+        release = json.loads((HERE / "client-release.json").read_text())
+    except OSError:
+        raise Problem("The client isn't built yet. Build it with: client/build.sh") from None
+    client = xdg("XDG_CACHE_HOME", ".cache") / f"selene/client-{release['sha256'][:16]}"
+    if not client.is_file():
+        client.parent.mkdir(parents=True, exist_ok=True)
+        say(f"Downloading the client ({release['size'] / 1e6:.0f} MB)")
+        with tempfile.TemporaryDirectory(dir=client.parent) as scratch:
+            download(release, Path(scratch, "client"))
+            Path(scratch, "client").chmod(0o755)
+            Path(scratch, "client").rename(client)
+    return client
+
+
+def open_client(show_help):
+    """What "selene" does without a command."""
+    if not os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+        return show_help()
+    client = subprocess.Popen([find_client()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                              env={**os.environ, "SELENE": str(HERE / "selene")}, start_new_session=True)
+    try:                            # a missing library shows at once
+        _, errors = client.communicate(timeout=0.7)
+    except subprocess.TimeoutExpired:
+        return None
+    if client.returncode:
+        raise Problem(f"The client could not start. It needs GTK 4.14 and libadwaita 1.5 or newer.\n{errors.strip()}")
+    return None
+
+
+APP_ID = "io.github.alimohammed1624.Selene"
+
+
+def desktop_files():
+    """What install adds: each path with its content, or the target of its link."""
+    data, command = xdg("XDG_DATA_HOME", ".local/share"), Path.home() / ".local/bin/selene"
+    entry = (HERE / f"assets/{APP_ID}.desktop").read_text().replace("@SELENE@", '"' + re.sub(r'(["`$\\])', r"\\\\\1", str(command)).replace("%", "%%") + '"')
+    return {command: HERE / "selene",
+            data / f"applications/{APP_ID}.desktop": entry,
+            data / f"icons/hicolor/scalable/apps/{APP_ID}.svg": (HERE / f"assets/{APP_ID}.svg").read_text()}
+
+
+def fingerprint(path):
+    """What is at this path: a link's target, or a file's checksum."""
+    if path.is_symlink():
+        return f"link {os.readlink(path)}"
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "other"
+
+
+def installed_record():
+    return xdg("XDG_DATA_HOME", ".local/share") / "selene/installed.json"
+
+
+def installed_files():
+    try:
+        return {Path(path): mark for path, mark in json.loads(installed_record().read_text()).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def install(_machine, _options):
+    find_client()
+    files, ours = desktop_files(), installed_files()
+    foreign = [path for path in files if os.path.lexists(path) and fingerprint(path) != ours.get(path)]
+    if foreign:
+        raise Problem("Nothing was installed, because these files exist and aren't from this command:\n" + "\n".join(f"  {path}" for path in foreign))
+    # Written down first, so that an interrupted installation can be removed.
+    marks = {str(path): f"link {content}" if isinstance(content, Path) else hashlib.sha256(content.encode()).hexdigest() for path, content in files.items()}
+    installed_record().parent.mkdir(parents=True, exist_ok=True)
+    installed_record().write_text(json.dumps(marks, indent=2) + "\n")
+    for path, content in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        if isinstance(content, Path):
+            path.symlink_to(content)
+        else:
+            path.write_text(content)
+            path.chmod(0o644)
+        say(f"  {path}")
+    refresh_menus()
+    say("Installed. \"selene\" opens the client, and it is in your application menu")
+    if str(Path.home() / ".local/bin") not in os.environ.get("PATH", "").split(":"):
+        say(f"Your shell doesn't look for programs in {Path.home() / '.local/bin'} yet. Add it to PATH to type just \"selene\"")
+
+
+def uninstall(_machine, _options):
+    ours = installed_files()
+    if not ours:
+        return say("Nothing is installed")
+    for path, mark in ours.items():
+        if not os.path.lexists(path):
+            continue
+        if fingerprint(path) == mark:
+            path.unlink()
+            say(f"  Removed {path}")
+        else:
+            say(f"  Kept {path}, because it was changed")
+    installed_record().unlink()
+    refresh_menus()
+    return say("Your VM and your settings are untouched")
+
+
+def refresh_menus():
+    data = xdg("XDG_DATA_HOME", ".local/share")
+    for command in (["update-desktop-database", "-q", data / "applications"], ["gtk4-update-icon-cache", "-q", "-t", "-f", data / "icons/hicolor"]):
+        if shutil.which(command[0]) and (command[0] != "gtk4-update-icon-cache" or (data / "icons/hicolor/icon-theme.cache").exists()):
+            run(*command)
 
 
 def confirm(question, yes):
@@ -962,7 +1805,7 @@ def confirm(question, yes):
         return
     if not sys.stdin.isatty():
         raise Problem("Nothing was changed. Add --yes to agree without being asked.")
-    if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+    if Output.json or input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
         raise Problem("Nothing was changed.")
 
 
@@ -1000,16 +1843,17 @@ def default_hardware():
 
 
 def main():
-    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--dir", type=Path, default=data / "selene/windows", help="the VM's directory (default: %(default)s)")
+    common.add_argument("--dir", type=Path, help=f"the VM's directory (default: {default_directory()})")
+    common.add_argument("--json", action="store_true", help="print one JSON object per line, for programs")
     bundle = argparse.ArgumentParser(add_help=False)
     bundle.add_argument("--bundle", type=lambda text: Path(text).expanduser().absolute(), help="directory with the drivers (default: build/bundle if you built them, otherwise they are downloaded)")
-    parser = argparse.ArgumentParser(prog="selene", description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    parser = argparse.ArgumentParser(prog="selene", description=__doc__, epilog="Without a command, selene opens its window.")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    def command(function, text, *parents):
-        found = commands.add_parser(function.__name__.replace("_", "-"), help=text, description=text, parents=[common, *parents])
+    def command(function, text, *parents, name=None):
+        name = name or function.__name__.replace("_", "-")
+        found = commands.add_parser(name, description=text, parents=[common, *parents], **({"help": text} if text else {}))
         found.set_defaults(function=function)
         return found
 
@@ -1021,6 +1865,7 @@ def main():
     new.add_argument("--gpu", metavar="NODE", help="render node of the GPU to use, like /dev/dri/renderD128")
     new.add_argument("--rdp-listen", type=address, default="127.0.0.1", metavar="ADDRESS", help="address for Remote Desktop; 0.0.0.0 lets other computers try to log in (default: this computer only)")
     new.add_argument("--yes", action="store_true", help="agree to the notice without being asked")
+    new.add_argument("--check", action="store_true", help="only check whether this computer is ready")
     hardware = command(settings, "Change the VM's hardware; it counts from the next start")
     memory, cpus = default_hardware()
     for target, defaults in ((new, True), (hardware, False)):
@@ -1033,27 +1878,52 @@ def main():
             target.add_argument(name, type=kind, default=value if defaults else None, metavar=unit, help=text + (f" (default: {shown})" if defaults else ""))
     command(start, "Start Windows")
     command(stop, "Shut Windows down").add_argument("--force", action="store_true", help="cut the power; unsaved work is lost")
-    command(status, "Show how the VM is doing")
+    about = command(status, "Show how the VM is doing")
+    about.add_argument("--watch", action="store_true", help="with --json: report every change until standard input closes")
+    about.add_argument("--gpu", action="store_true", help="with --json: also ask Windows for its GPU")
+    command(use, "Choose the VM that all commands use without --dir, or show it").add_argument("directory", type=Path, nargs="?", metavar="DIR", help="the VM's directory")
+    command(apps, "List the programs in Windows").add_argument("--refresh", action="store_true", help="ask Windows again")
+    program = command(open_app, "Open a program from Windows in its own window, or a game with your GPU", name="open")
+    program.add_argument("app", metavar="PROGRAM", help="its name or ID from \"selene apps\", or its path in Windows")
+    program.add_argument("--play", action="store_true", help="open it as \"selene play\" does, with your gamepad")
+    program.add_argument("--as-is", action="store_true", help="don't prepare a game for your GPU")
+    command(windows, "Show the programs that are open in Windows in their own windows")
+    extra = command(add, "Add a program to the list by its path in Windows")
+    extra.add_argument("path", help="like 'C:\\Tools\\editor.exe'")
+    extra.add_argument("--name", help="how to call it (default: what the program says)")
+    extra.add_argument("--arguments", default="", metavar="TEXT", help="what to pass to it")
+    extra.add_argument("--game", action="store_true", help="it is a game: prepare it and open it with your gamepad")
+    command(forget, "Take a program that you added off the list").add_argument("app", metavar="PROGRAM", help="its name or ID")
     remote = command(connect, "Open the Windows desktop with Remote Desktop, sound and clipboard")
     session = command(play, "Open Windows for games, with sound and your gamepad")
     session.add_argument("--window", action="store_true", help="show the VM's own screen instead of Remote Desktop, with a captured mouse; for games that turn the view with the mouse")
     session.add_argument("--gamepad", metavar="DEVICE", help="use this /dev/input/eventN, or \"none\" (default: the first gamepad found)")
+    session.add_argument("--app", metavar="PROGRAM", help="open this program from \"selene apps\" in it")
     session.add_argument("--yes", action="store_true", help="let --window restart a running Windows without asking")
     for target in (remote, session):
         target.add_argument("--full-screen", action="store_true", help="use the whole screen")
         target.add_argument("freerdp", nargs="*", metavar="OPTION", help="extra options for FreeRDP, after --")
     command(install_steam, "Download and install Steam in Windows; you sign in yourself")
     layers = command(game, "Make a DirectX game use your GPU, by adding DXVK and vkd3d-proton to its folder")
-    layers.add_argument("path", help="the game's folder or program in Windows, like 'C:\\Games\\Some Game'")
+    layers.add_argument("path", help="the game's folder or program in Windows, like 'C:\\Games\\Some Game', or its ID from \"selene apps\"")
     layers.add_argument("--undo", action="store_true", help="put the folder back as it was")
     layers.add_argument("--status", action="store_true", help="show what is installed")
     command(update_drivers, "Install the drivers from the bundle again", bundle)
     command(remove, "Delete the VM").add_argument("--yes", action="store_true", help="delete without asking")
+    command(install, "Put \"selene\" in ~/.local/bin and the client in your application menu")
+    command(uninstall, "Undo install")
+    command(hold, None)
     options = parser.parse_args()
     os.umask(0o077)
     try:
-        options.function(Machine(options.dir), options)
+        if not options.command:
+            return open_client(parser.print_help)
+        Output.json = options.json
+        return options.function(Machine(options.dir or default_directory()), options)
     except Problem as problem:
+        if Output.json:
+            emit("error", text=str(problem), **problem.details)
+            sys.exit(1)
         sys.exit(f"selene: {problem}")
     except KeyboardInterrupt:
         sys.exit("\nselene: Stopped. A setup continues when you run the same command again.")

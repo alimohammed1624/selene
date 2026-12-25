@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Selene
+GenericName=Windows programs
+Comment=Open Windows programs on your Linux desktop
+Exec=@SELENE@
+Icon=io.github.alimohammed1624.Selene
+Categories=System;Emulator;GTK;
+Keywords=windows;virtual machine;vm;games;
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.alimohammed1624.Selene
