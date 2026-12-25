@@ -4,8 +4,13 @@
 /// The entire private payload of the test command. It does no GPU work, but
 /// the host must still answer it before it completes.
 pub const TEST_NOP: u64 = 0x5345_4c45_4e4f_5001;
-/// Commands Windows may have in flight on one queue.
-pub const MAX_PENDING: u32 = 64;
+/// Commands Windows may have in flight on one queue. It holds further ones
+/// back, and those of a program's other queues then overtake them. Mesa counts
+/// on the order between its queues, so this is far more than a game ever has.
+pub const MAX_PENDING: u32 = 1024;
+const WORDS: usize = 16;
+const _: () = assert!(MAX_PENDING as usize == WORDS * 64);
+const PLACES: u64 = MAX_PENDING as u64;
 
 /// Windows signals a queue's commands in order, but the host can finish them
 /// in any order: each Vulkan queue has its own timeline. A fence value is
@@ -14,8 +19,8 @@ pub const MAX_PENDING: u32 = 64;
 pub struct Progress {
     submitted: u64,
     completed: u64,
-    /// Bit N: the host has finished command `completed + 1 + N`.
-    finished: u64,
+    /// The host has finished a pending command: bit `id % MAX_PENDING`.
+    finished: [u64; WORDS],
     peak: u64,
     stalled: bool,
 }
@@ -61,26 +66,42 @@ impl Progress {
         Some(accepted)
     }
 
+    /// The word and the bit that stand for a command.
+    fn place(id: u64) -> (usize, u64) {
+        let index = id % PLACES;
+        ((index / 64) as usize, 1 << (index % 64))
+    }
+
     /// The host finished command `id`. Returns whether it was one we were
     /// waiting for.
     pub fn finish(&mut self, id: u64) -> bool {
-        let position = id.checked_sub(self.completed).and_then(|n| n.checked_sub(1));
-        let bit = position.and_then(|n| u32::try_from(n).ok()).and_then(|n| 1u64.checked_shl(n));
-        let Some(bit) = bit.filter(|bit| id <= self.submitted && self.finished & bit == 0) else { return false };
-        self.finished |= bit;
+        let (word, bit) = Self::place(id);
+        let Some(word) = self.finished.get_mut(word) else { return false };
+        if id <= self.completed || id > self.submitted || *word & bit != 0 {
+            return false;
+        }
+        *word |= bit;
         true
     }
 
     /// Retire every command that has finished along with all before it.
     /// Returns the fence value to publish if that is a new one.
     pub fn retire(&mut self) -> Option<u64> {
-        let count = self.finished.trailing_ones();
-        if self.stalled || count == 0 {
+        if self.stalled {
             return None;
         }
-        self.finished = self.finished.checked_shr(count).unwrap_or(0);
-        self.completed = self.completed.checked_add(count.into())?;
-        Some(self.completed)
+        let before = self.completed;
+        while self.completed < self.submitted {
+            let next = self.completed.checked_add(1)?;
+            let (word, bit) = Self::place(next);
+            let word = self.finished.get_mut(word)?;
+            if *word & bit == 0 {
+                break;
+            }
+            *word &= !bit;
+            self.completed = next;
+        }
+        (self.completed != before).then_some(self.completed)
     }
 
     /// The engine lost this queue. Its pending commands never complete.
@@ -125,7 +146,7 @@ mod tests {
         let mut p = Progress::default();
         p.submit(1).unwrap();
         p.submit(2).unwrap();
-        for bad in [0, 3, 65, 66, u64::MAX] {
+        for bad in [0, 3, 1025, 1026, u64::MAX] {
             assert!(!p.finish(bad), "{bad}");
         }
         assert!(p.finish(2) && !p.finish(2));
@@ -147,21 +168,28 @@ mod tests {
     }
 
     #[test]
-    fn at_most_64_pending() {
+    fn a_full_queue_refuses_more() {
+        let most = u64::from(MAX_PENDING);
         let mut p = Progress::default();
         for round in 0..3 {
-            let base = round * 64;
-            for id in 1..=64 {
+            // Rounds start at different places in the bitmap.
+            let base = round * most + round * 7;
+            for id in 1..=most {
                 p.submit(base + id).unwrap();
             }
-            assert_eq!(p.submit(base + 65), None);
-            for id in (1..=64).rev() {
+            assert_eq!(p.submit(base + most + 1), None);
+            for id in (1..=most).rev() {
                 assert_eq!(p.retire(), None);
-                assert!(p.finish(base + id));
+                assert!(p.finish(base + id) && !p.finish(base + id));
             }
-            assert_eq!(p.retire(), Some(base + 64));
+            assert_eq!((p.retire(), p.is_pending()), (Some(base + most), false));
+            for id in base + most + 1..=base + most + 7 {
+                p.submit(id).unwrap();
+                assert!(p.finish(id));
+                assert_eq!(p.retire(), Some(id));
+            }
         }
-        assert_eq!(p.peak(), 64);
+        assert_eq!(p.peak(), most);
     }
 
     #[test]

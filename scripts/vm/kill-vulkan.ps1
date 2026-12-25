@@ -9,9 +9,10 @@ for ($i = 1; $i -le 10; ++$i) {
     } else {
         & C:\selene\run-desktop.ps1 -Detach -Command 'C:\selene\vkcube.exe'
         for ($n = 0; $n -lt 200 -and -not ($p = Get-Process vkcube -ErrorAction SilentlyContinue); ++$n) { Start-Sleep -Milliseconds 50 }
-        $ready = { $p.Refresh(); $p.CPU -gt 0.3 }
+        # Its CPU time says nothing, see the lessons on Direct3D in docs/design.md.
+        $ready = { $p.Refresh(); $p.Modules.ModuleName -contains 'vulkan_virtio.dll' -and ((Get-Date) - $p.StartTime).TotalSeconds -gt 2 }
     }
-    $deadline = (Get-Date).AddSeconds(30)
+    $deadline = (Get-Date).AddSeconds(60)
     while (-not (& $ready)) {
         if ($p.HasExited -or (Get-Date) -gt $deadline) { throw "$($p.Name) did not start: $(Get-Content $log -ErrorAction SilentlyContinue)" }
         Start-Sleep -Milliseconds 20

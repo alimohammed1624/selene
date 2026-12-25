@@ -14,6 +14,12 @@ and builds `vulkan_virtio.dll` and its ICD manifest.
 | 0006 | Selene | Removes a variable-length array that clang rejects |
 | 0007 | Selene | Makes finite fence waits time out |
 | 0008 | Selene | Reports a lost device instead of success after Windows resets the GPU |
+| 0009 | Selene | Presents from the calling thread, which fixes a race that lost the device in every DXVK and vkd3d-proton program |
+| 0010 | Selene | Waits for the GPU and copies frames on a thread of its own, at most once per desktop refresh; adds present_wait |
+| 0011 | Selene | Compiles pipelines on the calling thread's ring, so that compiling does not hold up drawing |
+| 0012 | Selene | Gives each Vulkan queue its own Windows hardware queue |
+| 0013 | Selene | Sends descriptor copies in batches instead of one command each |
+| 0014 | Selene | Sleeps for microseconds instead of up to 16 ms while waiting for the host |
 
 [Merge request !47356](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47356)
 is by anonymix007 and is not merged. Patches 0001 to 0004 are unmodified and

@@ -1,0 +1,188 @@
+# Selene setup
+
+One command turns your Windows 11 ISO into a VM with Selene's GPU drivers,
+Remote Desktop and gamepad support.
+
+```sh
+setup/selene create --iso ~/Downloads/Win11.iso
+setup/selene connect      # the Windows desktop
+setup/selene play         # the same for games, with your gamepad
+```
+
+<p align="center">
+  <img src="assets/play.png" width="760" alt="The Windows 11 desktop in a play session. vulkaninfo names the Radeon 8060S, vkcube is running, and Game Controllers lists an Xbox 360 controller">
+</p>
+
+> [!WARNING]
+> Windows runs with **test signing on and Secure Boot off**, because Selene's
+> driver isn't signed by Microsoft yet. Don't run programs you don't trust in
+> the VM: they can send commands straight to graphics code on your host.
+
+## What you need
+
+- A 64-bit Linux PC with KVM, and a GPU with a working Vulkan driver.
+- About 40 GB of free disk space, plus room for your games.
+- A Windows 11 ISO that contains **Pro**, from
+  [Microsoft](https://www.microsoft.com/software-download/windows11), and your
+  own licence. Setup doesn't activate Windows.
+- Python 3.9, QEMU 9.2 with its OpenGL, virtio-gpu, GTK and USB redirection
+  parts, virglrenderer with Venus, OVMF, OpenSSH, xorriso and FreeRDP 3.
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed qemu-desktop edk2-ovmf virglrenderer vulkan-icd-loader openssh libisoburn freerdp
+```
+
+`create` checks all of this first and lists everything that is missing. It
+never uses sudo and changes nothing on your system outside the VM's directory.
+
+## Create the VM
+
+```sh
+setup/selene create --iso ~/Downloads/Win11.iso
+```
+
+It asks once, then downloads [Selene's drivers](#drivers), installs Windows, signs and installs the drivers, sets up
+remote access and checks that Windows can use your GPU. On our test PC this
+took 20 minutes and 16 GB of disk. A slow drive or connection makes it longer.
+
+If it is interrupted, run the same command again. An unfinished Windows
+installation starts over; a finished one is kept, and setup continues with the
+drivers.
+
+| Option | Default | |
+| --- | --- | --- |
+| `--dir DIR` | `~/.local/share/selene/windows` | Where the VM lives. Every command accepts it, so you can have several |
+| `--memory GB` | up to 24 | At most half of your memory |
+| `--cpus N` | up to 8 | At most half of your CPU threads |
+| `--disk GB` | 256 | The largest size. The file only takes what Windows uses |
+| `--games-dir DIR` | none | Adds drive G: for games, kept in this directory, for example on another SSD |
+| `--resolution WxH` | 1920x1080 | Picture size for `play` |
+| `--hostmem MB` | 16384 | GPU memory that programs can have mapped at once. It takes address space, not memory |
+| `--rdp-listen ADDRESS` | 127.0.0.1 | `0.0.0.0` lets other computers try to log in |
+
+`selene settings` changes memory, CPUs, resolution and `--hostmem` later.
+
+## Use it
+
+| Command | What it does |
+| --- | --- |
+| `connect` | Opens the desktop with Remote Desktop, sound and clipboard |
+| `play` | The same at the size set by `--resolution`, and with your gamepad |
+| `play --window` | Restarts Windows with its own screen in a window that captures the mouse |
+| `install-steam` | Downloads Steam from Valve and installs it. You sign in yourself |
+| `game PATH` | Adds DXVK and vkd3d-proton to a game's folder in Windows, so that DirectX uses your GPU. `--undo` removes them |
+| `start`, `stop`, `status` | What they say. `stop --force` cuts the power |
+| `update-drivers` | Installs the drivers from the bundle again |
+| `remove` | Lists the VM's files and deletes them after asking |
+
+Without a desktop session, for example over SSH, `create`, `start` and `stop`
+still work.
+
+## Play games
+
+```sh
+setup/selene install-steam
+setup/selene play
+```
+
+**Sign in to Steam** on the Windows desktop. If its window isn't open, double-click
+the Steam icon. Setup never asks for that login. It stays in the VM when you stop it, start it or
+update the drivers. Then install a game, and for a DirectX game run:
+
+```sh
+setup/selene game 'C:\Program Files (x86)\Steam\steamapps\common\GAME'
+```
+
+`play` uses Remote Desktop, because it was the fastest way to see the VM:
+
+| Way to play | Picture size | Frames per second | Key to picture | Key to sound | CPU cores used |
+| --- | --- | --- | --- | --- | --- |
+| **`play`** | 1920x1080 | 65 | 30 ms | 30 ms | 1.5 |
+| **`play`** | 2560x1440 | 66 | 51 ms | 30 ms | 2.2 |
+| `play --window` | 1920x1080 | 44 | 61 ms | 32 ms | 0.9 |
+| `play --window` | 2560x1440 | 28 | 62 ms | 25 ms | 2.6 |
+
+These are medians on a Radeon 8060S with vkcube, which is much lighter than a
+game. CPU cores are for the whole VM.
+
+**Use `play --window` when the mouse turns the view**, as in first-person games.
+Remote Desktop sends positions instead of movement, which such games can't use.
+The window captures the mouse, and Ctrl+Alt+G lets it go.
+
+**Gamepads need no setup.** Linux doesn't let programs pass the USB device on
+without administrator rights, but it does let them read the gamepad. So `play`
+gives the VM a virtual Xbox 360 controller, which Windows knows, and copies your
+gamepad's events to it. While you play, only the VM receives them.
+
+**Other connections we tried** with an earlier driver build, at 1080p: SPICE with
+remote-viewer showed 30 frames per second with visible tearing.
+[Sunshine](https://github.com/LizardByte/Sunshine) can already capture this VM
+and encode on the CPU, also at 30 frames per second, using 3.4 cores. It would
+need a hardware encoder to beat `play`, so setup doesn't install it.
+
+## Drivers
+
+`create` and `update-drivers` install a **driver bundle**, a directory with a
+manifest of versions, SHA-256 checksums and licences. They download it from
+[our releases](https://github.com/alimohammed1624/selene/releases) and accept only
+the file whose checksum is in [`release.json`](release.json).
+
+To use your own build instead, build the drivers as the
+[main README](../README.md#build) describes, then collect them. Setup prefers
+`build/bundle` whenever it exists:
+
+```sh
+setup/bundle.sh
+```
+
+If you also ran `scripts/build-d3d.sh`, the bundle includes the DirectX layers
+that `selene game` uses. `--component DIR` adds something else. The directory
+needs `VERSION` and `LICENSE`. Setup copies it to
+`C:\Program Files\Selene\components` and, if it has an `install.ps1`, runs that
+as administrator. The script must be safe to run twice, and can exit with 3010
+to ask for a restart.
+
+**Signing uses only what Windows ships with.** PowerShell makes the catalog
+(`New-FileCatalog`) and signs it and the driver (`Set-AuthenticodeSignature`),
+so Microsoft's `signtool` and `Inf2Cat` are neither needed nor shared. Each VM
+makes its own certificate and destroys the private key right after signing.
+
+## Safety
+
+- The VM's directory is private to your user. The generated password is in its
+  `password` file and is never printed or put on a command line.
+- Remote Desktop and SSH listen on this computer only. Remote Desktop asks for
+  the password before it opens a session, and `connect` checks that it reached
+  your VM. SSH accepts only the VM's own key.
+- The VM signs in by itself when it starts, so anyone who can use your Linux
+  account can use it.
+- Windows Update stays on. It is set to install updates but wait for you to
+  restart. Windows never sleeps.
+- The SSH server comes from
+  [Microsoft's releases on GitHub](https://github.com/PowerShell/Win32-OpenSSH),
+  checked against a fixed checksum, because the one in Windows took up to 18
+  minutes to install. Windows Update doesn't update it.
+- The VM has no TPM, so Microsoft doesn't count it as a supported PC. Yearly
+  Windows versions may not be offered.
+
+## Known limits
+
+- **Tested on one computer** with an AMD Radeon 8060S, QEMU 11.2 and an English
+  ISO. NVIDIA, Intel, other languages and other Linux distributions are untested.
+- **The Windows desktop is drawn by the CPU.** Only Vulkan programs, and DirectX
+  games prepared with `selene game`, use your GPU.
+- **Remote Desktop sends mouse positions, not movement.** Use `play --window` for
+  games that turn the view with the mouse.
+- **Gamepads** were tested with a simulated one. Buttons, sticks and triggers
+  arrive in Windows as an Xbox 360 controller. Vibration is written but untested,
+  and so are PlayStation, Nintendo and Bluetooth controllers. One gamepad works
+  at a time.
+- **Few games have been tested.** The Black Myth: Wukong benchmark runs, at
+  [89% of its speed on Linux](../README.md#speed). In a `play` session its counter
+  showed 71 frames a second, and about 53 different ones reached the screen.
+- **Games with anti-cheat may refuse to run** in a VM or with test signing on.
+  Setup does nothing to hide either.
+- **If your drive fills up, Windows pauses.** Free some space and run
+  `selene start`.

@@ -43,12 +43,12 @@ guest 20 'Stop-Process -Name vkcube -Force' || fail "vkcube was gone"
 [[ $idle == "clients 1 ms none" ]] || fail "GPU time while suspended"
 different=$(python3 -I "$here/image-diff.py" "$out/cube-1.png" "$out/cube-2.png")
 echo "$different pixels differ between the screenshots"; (( different > 5000 )) || fail "the picture did not change"
-SECONDS=0; desktop 60 'C:\selene\vkcube.exe --c 1000' || fail "vkcube --c 1000"
+SECONDS=0; desktop 240 'C:\selene\vkcube.exe --c 1000' || fail "vkcube --c 1000"
 echo "vkcube --c 1000 finished cleanly"
 
 echo "== Ten programs killed in the middle"
 offset=$(stat -c %s "$log")
-script 170 kill-vulkan.ps1 || fail "kill test"
+script 400 kill-vulkan.ps1 || fail "kill test"
 sleep 4 # A context waits up to 3 s for its work.
 clean=$(recent | grep -A1 'live process/device/context/queue 1/2/1/1$' | grep -c 'live host context/blob/mapping/aperture page 0/0/0/0$') || true
 recent | grep -vE 'QueryAdapterInfo|CreateContext|Validate|SetRootPageTable|SubmitCommand' | sort | uniq -c | sort -rn | head -n 12

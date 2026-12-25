@@ -10,7 +10,8 @@ if ($busy.HasExited) { throw 'the compute program ended early' }
 for ($i = 1; $i -le 5; ++$i) {
     Disable-PnpDevice -InstanceId $id -Confirm:$false
     if ($i -eq 1) {
-        if (-not $busy.WaitForExit(20000)) { throw 'the compute program did not notice' }
+        # It crashes, and Windows can take a while over its report.
+        if (-not $busy.WaitForExit(90000)) { throw 'the compute program did not notice' }
         "With the device gone, the compute program said: $(Get-Content C:\selene\busy.log | Select-Object -Last 1)"
         Stop-Process -Name vkcube -Force -ErrorAction SilentlyContinue
     }

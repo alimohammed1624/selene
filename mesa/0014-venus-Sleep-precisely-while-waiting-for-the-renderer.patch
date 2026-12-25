@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 16:18:01 +0530
+Subject: [PATCH 14/14] venus: Sleep precisely while waiting for the renderer
+ on Windows
+
+---
+ src/virtio/vulkan/vn_common.c | 29 ++++++++++++++++++++++++++++-
+ src/virtio/vulkan/vn_common.h |  4 ++++
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vulkan/vn_common.c b/src/virtio/vulkan/vn_common.c
+index 1288dad..3dbda2f 100644
+--- a/src/virtio/vulkan/vn_common.c
++++ b/src/virtio/vulkan/vn_common.c
+@@ -242,6 +242,29 @@ vn_relax_init(struct vn_instance *instance, enum vn_relax_reason reason)
+    };
+ }
+ 
++static void
++vn_relax_sleep(uint32_t us)
++{
++#if DETECT_OS_WINDOWS
++   /* os_time_sleep takes at least a millisecond here, and up to 16 unless the
++    * program has asked for a faster timer.
++    */
++   struct vn_tls *tls = us < 16000 ? vn_tls_get() : NULL;
++   if (tls && !tls->sleep_timer) {
++      tls->sleep_timer = CreateWaitableTimerExW(
++         NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++   }
++   if (tls && tls->sleep_timer) {
++      const LARGE_INTEGER due = { .QuadPart = -(int64_t)us * 10 };
++      if (SetWaitableTimer(tls->sleep_timer, &due, 0, NULL, NULL, false)) {
++         WaitForSingleObject(tls->sleep_timer, INFINITE);
++         return;
++      }
++   }
++#endif
++   os_time_sleep(us);
++}
++
+ void
+ vn_relax(struct vn_relax_state *state)
+ {
+@@ -289,7 +312,7 @@ vn_relax(struct vn_relax_state *state)
+    }
+ 
+    const uint32_t shift = util_last_bit(*iter) - busy_wait_order - 1;
+-   os_time_sleep(base_sleep_us << shift);
++   vn_relax_sleep(base_sleep_us << shift);
+ }
+ 
+ struct vn_ring *
+@@ -373,6 +396,10 @@ vn_tls_free(void *tls)
+       list_for_each_entry_safe(struct vn_tls_ring, tls_ring,
+                                &((struct vn_tls *)tls)->tls_rings, tls_head)
+          vn_tls_destroy_ring(tls_ring);
++#if DETECT_OS_WINDOWS
++      if (((struct vn_tls *)tls)->sleep_timer)
++         CloseHandle(((struct vn_tls *)tls)->sleep_timer);
++#endif
+    }
+    free(tls);
+ }
+diff --git a/src/virtio/vulkan/vn_common.h b/src/virtio/vulkan/vn_common.h
+index 86235f6..091372b 100644
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -298,6 +298,10 @@ struct vn_tls {
+     * Pipeline create on those threads are forced async via the primary ring.
+     */
+    bool async_pipeline_create;
++#if DETECT_OS_WINDOWS
++   /* For sleeps shorter than Sleep() can do, created when first needed. */
++   void *sleep_timer;
++#endif
+    /* Track TLS rings owned across instances. */
+    struct list_head tls_rings;
+ };

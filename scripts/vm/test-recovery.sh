@@ -32,5 +32,5 @@ tail -c +$((offset + 1)) "$log" | grep -aq 'live host context/blob/mapping/apert
 guest 60 'C:\selene\vkfill.exe 30' | tail -n 1
 
 echo "== Disable and enable"
-guest 120 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\selene\cycle-device.ps1' || fail "device cycles"
+guest 400 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\selene\cycle-device.ps1' || fail "device cycles"
 echo "PASS: invalid calls, a silent host and five device cycles"

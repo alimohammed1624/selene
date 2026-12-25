@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="#status"><strong>Status</strong></a> ·
+  <a href="#try-it"><strong>Try it</strong></a> ·
+  <a href="#status">Status</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#build">Build</a> ·
   <a href="#test-vm">Test VM</a> ·
@@ -20,15 +21,15 @@
 </p>
 
 > [!IMPORTANT]
-> **Selene isn't ready for everyday use.** Small Vulkan programs run on the
-> host's GPU. DirectX, games and the Windows desktop don't use it yet, and there
-> is no installer.
+> **Selene is an early prototype.** One command sets up a Windows VM, and the few
+> DirectX 11 and 12 games tried so far run on the host's GPU. The Windows desktop
+> doesn't use it yet, and it has only been tested on one computer.
 
 <p align="center">
-  <img src="docs/assets/vkcube-in-windows.webp" width="500" alt="The vkcube demo in a window on the Windows desktop, a grey cube with LunarG logos turning quickly">
+  <img src="docs/assets/wukong-d3d12.webp" width="800" alt="The camera gliding along a stream through a dark, mossy forest, with a counter showing about 70 frames per second">
 </p>
 
-<p align="center"><sub>vkcube in a Windows 11 VM, drawn by the Linux host's Radeon 8060S. Real speed: it draws thousands of frames a second, and the recording catches about 43 of them, so the motion looks jumpy.</sub></p>
+<p align="center"><sub>The <a href="https://store.steampowered.com/app/3132990/">Black Myth: Wukong Benchmark Tool</a> (DirectX 12, Unreal Engine 5) in a Windows 11 VM, drawn by the Linux host's Radeon 8060S and recorded from a <code>selene play</code> session at real speed. The recording shows 25 frames a second. Game pictures © Game Science.</sub></p>
 
 ## What it is
 
@@ -41,6 +42,26 @@ GPU your Linux desktop is using.
 - **Built from Linux.** The Windows display driver is written in Rust and links with lld, with no Windows build machine.
 - **Its own implementation.** Inspired by [Helios](https://github.com/winboat-org/helios), with none of its code. See [Clean room](#clean-room).
 
+## Try it
+
+You need a Linux PC with KVM, a Vulkan-capable GPU, about 40 GB of free disk space
+and your own Windows 11 ISO. [The setup guide](setup/README.md#what-you-need) lists
+the packages.
+
+```sh
+git clone https://github.com/alimohammed1624/selene && cd selene
+setup/selene create --iso ~/Downloads/Win11.iso   # installs Windows, drivers and Remote Desktop
+setup/selene play                                 # opens it, with sound and your gamepad
+```
+
+The first command took 20 to 30 minutes on our test PC and needs no input after
+you agree to start. A DirectX game must be prepared once with `setup/selene game PATH`.
+
+> [!WARNING]
+> The VM allows test-signed drivers and runs without Secure Boot. Don't run
+> untrusted programs in it: they can send commands straight to graphics code on
+> your host.
+
 ## Status
 
 | Piece | State |
@@ -51,12 +72,28 @@ GPU your Linux desktop is using.
 | Windows display driver | ✅ Accepted as a WDDM 2.9 adapter with no display outputs, and passes Vulkan work to the host |
 | Sending work through Windows' GPU queues | ✅ Commands complete in order, and Windows recovers when the host stops answering |
 | Vulkan in Windows | ✅ `vulkaninfo` lists the host's GPU, 1,000 compute runs give exact results, and vkcube draws in a window |
-| Larger Vulkan programs | Untested |
-| DirectX, games and the Windows desktop | Planned |
-| One-command setup with remote access | Planned |
+| DirectX 12 | ✅ Feature level 12_2 and shader model 6.8 through vkd3d-proton. A game ran for 15 minutes at 2560x1440 and 61 frames per second, and an Unreal Engine 5.8 game starts and plays |
+| DirectX 11 | ✅ The same Unreal Engine game and a Unity 6 game draw through DXVK |
+| A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
+| One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
+| 32-bit games, DirectX 9 | Untested |
+| The Windows desktop | Planned |
 
 Tested on one machine: an AMD Radeon 8060S with Mesa 26.3, QEMU 11.2 and
 virglrenderer 1.3. NVIDIA and Intel are untested.
+
+### Speed
+
+Black Myth: Wukong Benchmark Tool at 1920x1080, DirectX 12, High preset, FSR at
+100 with frame generation, no ray tracing. Same PC, with a power limit of about 120 W:
+
+| | Average | Slowest 5% | Minimum |
+| --- | --- | --- | --- |
+| Linux, through Proton | 81 fps | 70 fps | 45 fps |
+| Windows VM with Selene | 72 fps | 65 fps | 12 fps |
+
+One run each. The VM had 8 virtual CPUs and 16 GB of memory, and froze briefly
+twice. The frame rates include generated frames.
 
 <table>
   <tr>
@@ -66,6 +103,18 @@ virglrenderer 1.3. NVIDIA and Intel are untested.
   <tr>
     <td><sub><code>vulkaninfo</code> in the VM names the host's Radeon 8060S.</sub></td>
     <td><sub>Windows 11 with Selene's driver on the virtual GPU.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/assets/shooter-d3d12.webp" width="800" alt="A white robot walking and looking around on a walkway in a large orange-lit space station"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>DirectX 12 at 2560x1440, played with keyboard and mouse. <a href="https://github.com/godotengine/tps-demo">Third Person Shooter Demo</a> by Juan Linietsky, Fernando Miguel Calabró and contributors, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, scaled down.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/assets/afterfall-d3d11.webp" width="800" alt="A survivor with a backpack at a camp in a meadow, with trees and houses behind"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub><a href="https://github.com/Ale-Newport/AfterFall">AFTERFALL</a> (MIT licence), DirectX 11 in the same VM on the same GPU.</sub></td>
   </tr>
   <tr>
     <td colspan="2" align="center"><img src="docs/assets/vkcube-in-windows.png" width="560" alt="One frame of vkcube in a window on the Windows 11 desktop"></td>
@@ -81,19 +130,23 @@ Programs in the VM talk to a Vulkan driver, which sends their commands to the
 host instead of to a real graphics card. The host runs them on its own GPU.
 
 ```text
-Windows VM     app  →  Mesa Venus (Vulkan)  →  Selene display driver
+               game  →  DXVK or vkd3d-proton (DirectX to Vulkan)
+                                    ↓
+Windows VM              Mesa Venus (Vulkan)  →  Selene display driver
                                                         │
                                                  virtio-gpu device
                                                         │
 Linux host     GPU  ←  host Vulkan driver  ←  QEMU + virglrenderer
 ```
 
-Windows draws the desktop itself with a basic display adapter. A Vulkan
-program's finished frames are copied into its window by the CPU.
+Windows draws the desktop itself with a basic display adapter. A program's
+finished frames are copied into its window by the CPU, at most once per refresh
+of the desktop.
 
-DirectX is planned on top of the same path, using
-[DXVK](https://github.com/doitsujin/dxvk) and
-[vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton).
+For DirectX, [DXVK](https://github.com/doitsujin/dxvk) and
+[vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) go beside a
+game's program file. `setup/selene game`, or [a small script](d3d/README.md) in
+Windows, puts them there and can undo it. No Windows file is changed.
 
 | Path | What's in it |
 | --- | --- |
@@ -102,12 +155,17 @@ DirectX is planned on top of the same path, using
 | `src/probe` | An older test driver that checks shared memory alone, and its test program, in C |
 | `include` | The interface shared by the display driver and the Vulkan driver |
 | `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
+| `d3d` | The script that prepares a game for DirectX, and a [patch](d3d/README.md) for vkd3d-proton |
 | `src/common` | The small C runtime both drivers use |
+| `setup` | [One-command setup](setup/README.md) of a Windows VM for everyday use |
 | `scripts` | Builds and Linux-side tests |
 | `scripts/vm` | Creates, runs and tests the Windows VM |
 | `tools` | Small Windows programs for checking the driver, in Rust |
+| `tests/d3d` | DirectX 12 test programs that check their own results, in C++ |
 
 ## Build
+
+`setup/selene` downloads ready-built drivers, so you only need this to change them.
 
 You need x86_64 Linux with clang, lld, llvm, curl, 7-Zip and
 [rustup](https://rustup.rs). Everything else goes into `.toolchain` and `build`,
@@ -163,17 +221,17 @@ unset RUSTUP_HOME CARGO_HOME
 | `scripts/build-kmd.sh` | Builds the display driver and its tools |
 | `scripts/build-mesa.sh` | Downloads, patches and builds the Vulkan driver (also needs git, meson, ninja and Python with mako) |
 | `scripts/build-vulkan-tools.sh` | Downloads and builds Khronos' Vulkan loader, `vulkaninfo` and vkcube for Windows, and our compute test (also needs git and CMake) |
+| `scripts/build-d3d.sh` | Downloads DXVK, builds vkd3d-proton and the DirectX tests (run it after `build-vulkan-tools.sh`; also needs meson, ninja and glslang) |
 | `scripts/build-probe.sh` | Builds the shared-memory test driver and its test program |
 | `scripts/build-smoke.sh` | Builds a tiny driver, to check the toolchain |
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
 | `scripts/clippy.sh` | Lints the Rust code |
+| `setup/bundle.sh` | Collects the finished builds, so that `setup/selene` installs them instead of the download |
 
 ## Test VM
 
-> [!WARNING]
-> The VM allows test-signed drivers and runs without Secure Boot. Use it only
-> for testing, and don't run untrusted programs in it: they can send commands
-> straight to graphics code on your host.
+This separate VM is for working on the drivers. Its tests throw its contents away.
+The warning [above](#try-it) applies to it too.
 
 You need QEMU, xorriso, OVMF, access to `/dev/kvm` and your own Windows 11 ISO.
 The VM uses 12 GB of memory, 8 virtual CPUs and up to 80 GB of disk. The
@@ -217,29 +275,35 @@ The driver package includes the Vulkan driver, so run both `build-kmd.sh` and
 | --- | --- |
 | `scripts/vm/test-kmd.sh` | Installs the display driver and checks that Windows lists the adapter |
 | `scripts/vm/test-vulkan.sh` | Runs `vulkaninfo`, the compute test and vkcube, checks the host's GPU time, and kills programs in the middle of their work |
+| `scripts/vm/test-games.sh` | Runs the DirectX tests and plays a DirectX 12 and a DirectX 11 game; needs `build-d3d.sh` and downloads 460 MB of games |
 | `scripts/vm/test-recovery.sh` | Tries invalid calls, a host that stops answering, and disabling the adapter; run it after `test-vulkan.sh` |
 | `scripts/vm/verifier.sh on` | Turns on Windows' Driver Verifier for the driver, until the VM is restored |
 | `scripts/vm/test-hwqueue.sh` | Tests the GPU queues; run it after `test-kmd.sh` |
 | `scripts/vm/test-probe.sh` | Runs the shared-memory test |
 | `scripts/vm/ssh.sh 'COMMAND'` | Runs a PowerShell command in the VM |
 | `scripts/vm/get-dump.sh` | Fetches and summarises the latest Windows crash dump |
-| `GPU=1 scripts/vm/run.sh` | Boots the VM with the virtual GPU attached |
+| `GPU=1 scripts/vm/run.sh` | Boots the VM with the virtual GPU attached. `RESOLUTION=2560x1440` sets its screen size, and `SCRATCH=1` throws all changes away at the next start |
 
-`test-kmd.sh`, `test-vulkan.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
+`test-kmd.sh`, `test-vulkan.sh`, `test-games.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
 Set `KEEP=1` to reuse the running VM instead.
 
 ## Roadmap
 
-1. **DirectX and the desktop:** a display output, Direct3D and accelerated Windows.
-2. **Works out of the box:** one command turns your Windows ISO into a VM with the drivers and RDP ready. [Sunshine](https://github.com/LizardByte/Sunshine) streaming comes later, as an option.
+1. **The desktop:** a display output and accelerated Windows.
+2. **More hardware and games:** NVIDIA and Intel GPUs, 32-bit games, and other Linux distributions.
+3. **[Sunshine](https://github.com/LizardByte/Sunshine) streaming** as an option, once the VM has a video encoder for it.
 
 The [design notes](docs/design.md) cover the tests each step must pass.
 
 ## Known limits
 
 - **Windows can't fully control GPU work yet.** With Venus, a program can start work before Windows schedules it. That is fine for a demo, but must be solved before Selene can run the desktop.
-- **Showing frames costs CPU time.** Each one is copied into its window, and nothing waits for the display's refresh.
+- **Windows shows at most 64 frames a second**, and fewer in a large window, because it draws its desktop on the CPU. Games themselves can run faster.
+- **Games that draw a great many objects reach a limit early.** One host thread handles all of a game's drawing commands.
+- **The first start of a game can stutter or freeze for seconds**, until its shaders have been compiled once.
+- **A game must be prepared once**, and again if an update replaces the files.
 - **A program may hang or crash if the GPU is reset or disabled.** Windows and other programs carry on.
+- **The Wukong benchmark's results chart has a white background.** It is see-through on Linux. We don't know the cause yet.
 - **Drivers are test-signed.** Until Microsoft signs them, Windows needs test mode on and Secure Boot off.
 - **Games with anti-cheat may refuse to run**, because of the VM or test mode.
 

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 16:10:28 +0530
+Subject: [PATCH 11/14] venus: Compile pipelines on the calling thread's ring
+ on Windows
+
+A thread that also records or submits has its pipelines created on the
+primary ring, where they hold up everything else. Workers in DXVK and
+vkd3d-proton do both. With other drivers the caller waits for the compiler
+and nobody else does, which is what programs are written for.
+---
+ src/virtio/vulkan/vn_pipeline.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vulkan/vn_pipeline.c b/src/virtio/vulkan/vn_pipeline.c
+index d36a9b4..f464b51 100644
+--- a/src/virtio/vulkan/vn_pipeline.c
++++ b/src/virtio/vulkan/vn_pipeline.c
+@@ -459,7 +459,13 @@ vn_DestroyPipelineCache(VkDevice device,
+ static struct vn_ring *
+ vn_get_target_ring(struct vn_device *dev)
+ {
+-   if (vn_tls_get_async_pipeline_create())
++   /* A thread that also records or submits is taken for one that must not wait
++    * for a compiler, so its pipelines go to the primary ring. There, they hold
++    * up everything else. On Windows most programs come through DXVK or
++    * vkd3d-proton, whose workers do both, and that would compile everything on
++    * one host thread. Let the caller wait, as it does with other drivers.
++    */
++   if (!DETECT_OS_WINDOWS && vn_tls_get_async_pipeline_create())
+       return dev->primary_ring;
+ 
+    struct vn_ring *ring = vn_tls_get_ring(dev->instance);

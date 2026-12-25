@@ -1,0 +1,612 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 15:41:43 +0530
+Subject: [PATCH 10/14] wsi/win32: Pace software presentation on its own thread
+
+Copying each image into the window on the presenting thread ignored FIFO and
+made the app pay for frames that the desktop never shows. Now a thread per
+swapchain waits for the GPU and copies at most one image per desktop refresh.
+FIFO shows every image. MAILBOX and IMMEDIATE show the latest one and give
+the others back at once.
+
+This also:
+- supports present_id and present_wait, which frame pacing in DXVK and
+  vkd3d-proton relies on
+- reports a lost device or window from acquire instead of waiting forever
+- releases the window's DC, which leaked for every image
+---
+ src/virtio/vulkan/vn_physical_device.c |   2 -
+ src/vulkan/wsi/wsi_common.c            |   2 +-
+ src/vulkan/wsi/wsi_common_private.h    |   4 +
+ src/vulkan/wsi/wsi_common_win32.cpp    | 406 ++++++++++++++++++++-----
+ 4 files changed, 327 insertions(+), 87 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+index ba45b7f..3b2d7b2 100644
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -1193,12 +1193,10 @@ vn_physical_device_get_native_extensions(
+    exts->EXT_hdr_metadata = true;
+    exts->EXT_swapchain_maintenance1 = true;
+ 
+-#ifndef VK_USE_PLATFORM_WIN32_KHR
+    exts->KHR_present_id = true;
+    exts->KHR_present_id2 = true;
+    exts->KHR_present_wait = true;
+    exts->KHR_present_wait2 = true;
+-#endif /* VK_USE_PLATFORM_WIN32_KHR */
+ 
+    /* VK_EXT_pci_bus_info is required by common wsi to decide whether native
+     * image or prime blit is used. Meanwhile, venus must stay on native image
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 0a261f2..5b36c39 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2911,7 +2911,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+ #endif
+       }
+ 
+-      if (wsi->sw) {
++      if (wsi->sw && !swapchain->waits_for_image) {
+          wsi->WaitForFences(vk_device_to_handle(dev),
+                             1, &swapchain->fences[image_index], true, ~0ull);
+       }
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 58b592a..8b256c5 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -238,6 +238,10 @@ struct wsi_swapchain {
+     */
+    VkSemaphore present_id_timeline;
+    bool present_wait_enabled;
++   /** With software presentation: queue_present returns before the GPU is done
++    * and the backend itself waits for the image's fence.
++    */
++   bool waits_for_image;
+ 
+    int signal_dma_buf_from_semaphore;
+    /**
+diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
+index 0792998..016ecb7 100644
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -41,6 +41,7 @@
+ #include <dxguids/dxguids.h>
+ 
+ #include <dcomp.h>
++#include <dwmapi.h>
+ 
+ #if defined(__GNUC__)
+ #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"      // warning: cast to pointer from integer of different size
+@@ -74,12 +75,13 @@ struct wsi_win32_image {
+    struct {
+       ID3D12Resource *swapchain_res;
+    } dxgi;
+-   struct {
+-      HDC dc;
+-      HBITMAP bmp;
+-      int bmp_row_pitch;
+-      void *ppvBits;
+-   } sw;
++};
++
++/* A frame on its way to the window, without DXGI. */
++struct wsi_win32_present {
++   uint32_t image;
++   uint64_t present_id;
++   VkPresentModeKHR mode;
+ };
+ 
+ struct wsi_win32_surface {
+@@ -108,7 +110,31 @@ struct wsi_win32_swapchain {
+    VkResult                     status;
+    VkExtent2D                 extent;
+    HWND wnd;
+-   HDC chain_dc;
++
++   /* Without DXGI, a thread waits for the GPU and copies images into the
++    * window, no faster than the desktop shows them. acquire_mutex protects the
++    * queue, and acquire_cond announces idle images and finished presents.
++    */
++   struct {
++      thrd_t thread;
++      bool running;
++      bool stop;
++      HANDLE wake;
++      struct wsi_win32_present *queue;
++      uint32_t queued;
++      uint64_t done_present_id;
++
++      /* Used by the thread alone. */
++      HANDLE timer;
++      HDC window_dc;
++      HDC dc;
++      HBITMAP bmp;
++      HGDIOBJ previous;
++      void *pixels;
++      uint64_t period;
++      uint64_t next;
++   } sw;
++
+    struct wsi_win32_image     images[0];
+ };
+ 
+@@ -183,8 +209,6 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
+    if (!GetClientRect(surface->hwnd, &win_rect))
+       return VK_ERROR_SURFACE_LOST_KHR;
+ 
+-   caps->surfaceCapabilities.minImageCount = 1;
+-
+    if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
+       /* DXGI doesn't support random presenting order (images need to
+        * be presented in the order they were acquired), so we can't
+@@ -198,7 +222,8 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
+          VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+          VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    } else {
+-      caps->surfaceCapabilities.minImageCount = 1;
++      /* The present thread can hold on to one image. */
++      caps->surfaceCapabilities.minImageCount = 2;
+       /* Software callbacke, there is no real maximum */
+       caps->surfaceCapabilities.maxImageCount = 0;
+       /* GDI StretchBlt is opaque-only. */
+@@ -237,6 +262,12 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
+    return VK_SUCCESS;
+ }
+ 
++static const VkPresentModeKHR present_modes[] = {
++   VK_PRESENT_MODE_IMMEDIATE_KHR,
++   VK_PRESENT_MODE_MAILBOX_KHR,
++   VK_PRESENT_MODE_FIFO_KHR,
++};
++
+ static VkResult
+ wsi_win32_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+                                     struct wsi_device *wsi_device,
+@@ -273,9 +304,19 @@ wsi_win32_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+       }
+ 
+       case VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_KHR: {
+-         /* Unsupported, just report the input present mode. */
+          VkSurfacePresentModeCompatibilityKHR *compat =
+             (VkSurfacePresentModeCompatibilityKHR *)ext;
++         if (wsi_device->sw) {
++            /* The present thread takes each image in the mode it came with. */
++            VK_OUTARRAY_MAKE_TYPED(VkPresentModeKHR, modes, compat->pPresentModes,
++                                   &compat->presentModeCount);
++            for (uint32_t i = 0; i < ARRAY_SIZE(present_modes); i++) {
++               vk_outarray_append_typed(VkPresentModeKHR, &modes, mode)
++                  *mode = present_modes[i];
++            }
++            break;
++         }
++         /* Unsupported, just report the input present mode. */
+          if (compat->pPresentModes) {
+             if (compat->presentModeCount) {
+                assert(present_mode);
+@@ -292,6 +333,14 @@ wsi_win32_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+          break;
+       }
+ 
++      case VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR:
++         ((VkSurfaceCapabilitiesPresentId2KHR *)ext)->presentId2Supported = wsi_device->sw;
++         break;
++
++      case VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR:
++         ((VkSurfaceCapabilitiesPresentWait2KHR *)ext)->presentWait2Supported = wsi_device->sw;
++         break;
++
+       case VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT: {
+          VkPresentTimingSurfaceCapabilitiesEXT *wait = (VkPresentTimingSurfaceCapabilitiesEXT *)ext;
+ 
+@@ -404,30 +453,13 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
+    return vk_outarray_status(&out);
+ }
+ 
+-static const VkPresentModeKHR present_modes_gdi[] = {
+-   VK_PRESENT_MODE_FIFO_KHR,
+-};
+-static const VkPresentModeKHR present_modes_dxgi[] = {
+-   VK_PRESENT_MODE_IMMEDIATE_KHR,
+-   VK_PRESENT_MODE_MAILBOX_KHR,
+-   VK_PRESENT_MODE_FIFO_KHR,
+-};
+-
+ static VkResult
+ wsi_win32_surface_get_present_modes(VkIcdSurfaceBase *surface,
+                                     struct wsi_device *wsi_device,
+                                     uint32_t* pPresentModeCount,
+                                     VkPresentModeKHR* pPresentModes)
+ {
+-   const VkPresentModeKHR *array;
+-   size_t array_size;
+-   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
+-      array = present_modes_gdi;
+-      array_size = ARRAY_SIZE(present_modes_gdi);
+-   } else {
+-      array = present_modes_dxgi;
+-      array_size = ARRAY_SIZE(present_modes_dxgi);
+-   }
++   const size_t array_size = ARRAY_SIZE(present_modes);
+ 
+    if (pPresentModes == NULL) {
+       *pPresentModeCount = array_size;
+@@ -435,7 +467,7 @@ wsi_win32_surface_get_present_modes(VkIcdSurfaceBase *surface,
+    }
+ 
+    *pPresentModeCount = MIN2(*pPresentModeCount, array_size);
+-   typed_memcpy(pPresentModes, array, *pPresentModeCount);
++   typed_memcpy(pPresentModes, present_modes, *pPresentModeCount);
+ 
+    if (*pPresentModeCount < array_size)
+       return VK_INCOMPLETE;
+@@ -600,32 +632,6 @@ wsi_win32_image_init(VkDevice device_h,
+    chain->wnd = win32_surface->hwnd;
+    image->chain = chain;
+ 
+-   if (chain->dxgi)
+-      return VK_SUCCESS;
+-
+-   chain->chain_dc = GetDC(chain->wnd);
+-   image->sw.dc = CreateCompatibleDC(chain->chain_dc);
+-   HBITMAP bmp = NULL;
+-
+-   BITMAPINFO info = {};
+-   info.bmiHeader.biSize = sizeof(BITMAPINFO);
+-   info.bmiHeader.biWidth = create_info->imageExtent.width;
+-   info.bmiHeader.biHeight = -create_info->imageExtent.height;
+-   info.bmiHeader.biPlanes = 1;
+-   info.bmiHeader.biBitCount = 32;
+-   info.bmiHeader.biCompression = BI_RGB;
+-
+-   bmp = CreateDIBSection(image->sw.dc, &info, DIB_RGB_COLORS, &image->sw.ppvBits, NULL, 0);
+-   assert(bmp && image->sw.ppvBits);
+-
+-   SelectObject(image->sw.dc, bmp);
+-
+-   BITMAP header;
+-   int status = GetObject(bmp, sizeof(BITMAP), &header);
+-   (void)status;
+-   image->sw.bmp_row_pitch = header.bmWidthBytes;
+-   image->sw.bmp = bmp;
+-
+    return VK_SUCCESS;
+ }
+ 
+@@ -637,13 +643,11 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
+    if (image->dxgi.swapchain_res)
+       image->dxgi.swapchain_res->Release();
+ 
+-   if (image->sw.dc)
+-      DeleteDC(image->sw.dc);
+-   if(image->sw.bmp)
+-      DeleteObject(image->sw.bmp);
+    wsi_destroy_image(&chain->base, &image->base);
+ }
+ 
++static void wsi_win32_stop_present_thread(struct wsi_win32_swapchain *chain);
++
+ static VkResult
+ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
+                             const VkAllocationCallbacks *allocator)
+@@ -651,11 +655,11 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
+    struct wsi_win32_swapchain *chain =
+       (struct wsi_win32_swapchain *) drv_chain;
+ 
++   wsi_win32_stop_present_thread(chain);
++
+    for (uint32_t i = 0; i < chain->base.image_count; i++)
+       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
+ 
+-   DeleteDC(chain->chain_dc);
+-
+    if (chain->surface->current_swapchain == chain)
+       chain->surface->current_swapchain = NULL;
+ 
+@@ -716,6 +720,237 @@ wsi_win32_release_images(struct wsi_swapchain *drv_chain,
+    return VK_SUCCESS;
+ }
+ 
++/* How long the desktop shows one frame. */
++static uint64_t
++wsi_win32_refresh_period(void)
++{
++   typedef HRESULT (WINAPI *PFN_TIMING_INFO)(HWND, DWM_TIMING_INFO *);
++   uint64_t period = 0;
++
++   HMODULE dwm = LoadLibraryA("dwmapi.dll");
++   if (dwm) {
++      PFN_TIMING_INFO get_timing_info =
++         (PFN_TIMING_INFO)GetProcAddress(dwm, "DwmGetCompositionTimingInfo");
++      DWM_TIMING_INFO info = {};
++      info.cbSize = sizeof(info);
++      if (get_timing_info && SUCCEEDED(get_timing_info(NULL, &info)) &&
++          info.rateRefresh.uiNumerator)
++         period = (uint64_t)info.rateRefresh.uiDenominator * NSEC_PER_SEC /
++                  info.rateRefresh.uiNumerator;
++      FreeLibrary(dwm);
++   }
++
++   /* Displays without a real mode claim odd rates such as 1 Hz. */
++   if (period < NSEC_PER_SEC / 1000 || period > NSEC_PER_SEC / 20)
++      period = NSEC_PER_SEC / 60;
++   return period;
++}
++
++/* Wait until the desktop is ready for another image. Returns false if this one
++ * is not to be shown, because there is a newer one or the swapchain goes away.
++ */
++static bool
++wsi_win32_pace_present(struct wsi_win32_swapchain *chain,
++                       const struct wsi_win32_present *present)
++{
++   while (true) {
++      const uint64_t now = os_time_get_nano();
++
++      mtx_lock(&chain->acquire_mutex);
++      const bool stop = chain->sw.stop;
++      const bool newer = present->mode != VK_PRESENT_MODE_FIFO_KHR && chain->sw.queued;
++      mtx_unlock(&chain->acquire_mutex);
++
++      if (stop)
++         return false;
++      if (now >= chain->sw.next)
++         return true;
++      if (newer)
++         return false;
++
++      LARGE_INTEGER due;
++      due.QuadPart = -(LONGLONG)DIV_ROUND_UP(chain->sw.next - now, 100);
++      HANDLE events[] = { chain->sw.timer, chain->sw.wake };
++      if (!SetWaitableTimer(chain->sw.timer, &due, 0, NULL, NULL, FALSE) ||
++          WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_FAILED)
++         return true;
++   }
++}
++
++static VkResult
++wsi_win32_show_image(struct wsi_win32_swapchain *chain, uint32_t index)
++{
++   const uint32_t width = chain->extent.width, height = chain->extent.height;
++   const struct wsi_image *image = &chain->images[index].base;
++
++   if (!chain->sw.window_dc) {
++      BITMAPINFO info = {};
++      info.bmiHeader.biSize = sizeof(info.bmiHeader);
++      info.bmiHeader.biWidth = width;
++      info.bmiHeader.biHeight = -(LONG)height;
++      info.bmiHeader.biPlanes = 1;
++      info.bmiHeader.biBitCount = 32;
++      info.bmiHeader.biCompression = BI_RGB;
++
++      chain->sw.window_dc = GetDC(chain->wnd);
++      if (!chain->sw.window_dc)
++         return VK_ERROR_SURFACE_LOST_KHR;
++      chain->sw.dc = CreateCompatibleDC(chain->sw.window_dc);
++      chain->sw.bmp = CreateDIBSection(chain->sw.dc, &info, DIB_RGB_COLORS,
++                                       &chain->sw.pixels, NULL, 0);
++      if (!chain->sw.dc || !chain->sw.bmp)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      chain->sw.previous = SelectObject(chain->sw.dc, chain->sw.bmp);
++   }
++
++   /* GDI bitmaps are BGRA. It can convert, but takes 80 times as long. */
++   const bool swap_rb = chain->base.image_info.create.format == VK_FORMAT_R8G8B8A8_UNORM;
++   for (uint32_t y = 0; y < height; y++) {
++      const uint32_t *src = (const uint32_t *)
++         ((const char *)image->cpu_map + (size_t)y * image->row_pitches[0]);
++      uint32_t *dst = (uint32_t *)chain->sw.pixels + (size_t)y * width;
++      if (swap_rb) {
++         for (uint32_t x = 0; x < width; x++)
++            dst[x] = (src[x] & 0xff00ff00) | ((src[x] >> 16) & 0xff) | ((src[x] & 0xff) << 16);
++      } else {
++         memcpy(dst, src, (size_t)width * 4);
++      }
++   }
++
++   const bool shown = BitBlt(chain->sw.window_dc, 0, 0, width, height, chain->sw.dc, 0, 0, SRCCOPY);
++   GdiFlush();
++   /* It also fails while the desktop is locked. */
++   return shown || IsWindow(chain->wnd) ? VK_SUCCESS : VK_ERROR_SURFACE_LOST_KHR;
++}
++
++static int
++wsi_win32_present_thread(void *data)
++{
++   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)data;
++   uint32_t count = 0;
++
++   u_thread_setname("wsi-present");
++
++   mtx_lock(&chain->acquire_mutex);
++   while (true) {
++      if (!chain->sw.queued) {
++         if (chain->sw.stop)
++            break;
++         mtx_unlock(&chain->acquire_mutex);
++         WaitForSingleObject(chain->sw.wake, INFINITE);
++         mtx_lock(&chain->acquire_mutex);
++         continue;
++      }
++      const struct wsi_win32_present present = chain->sw.queue[0];
++      chain->sw.queued--;
++      memmove(&chain->sw.queue[0], &chain->sw.queue[1],
++              chain->sw.queued * sizeof(chain->sw.queue[0]));
++      mtx_unlock(&chain->acquire_mutex);
++
++      /* Even an image that is not shown is in use until then. */
++      VkResult result =
++         chain->base.wsi->WaitForFences(chain->base.device, 1,
++                                        &chain->base.fences[present.image],
++                                        true, UINT64_MAX);
++      if (result == VK_SUCCESS && wsi_win32_pace_present(chain, &present)) {
++         if (count++ % 256 == 0)
++            chain->sw.period = wsi_win32_refresh_period();
++         result = wsi_win32_show_image(chain, present.image);
++         /* Keep the rhythm, but do not catch up on missed frames. */
++         chain->sw.next = MAX2(chain->sw.next + chain->sw.period, (uint64_t)os_time_get_nano());
++      }
++
++      mtx_lock(&chain->acquire_mutex);
++      if (result != VK_SUCCESS && chain->status == VK_SUCCESS)
++         chain->status = result;
++      chain->images[present.image].state = WSI_IMAGE_IDLE;
++      chain->sw.done_present_id = MAX2(chain->sw.done_present_id, present.present_id);
++      u_cnd_monotonic_broadcast(&chain->acquire_cond);
++   }
++   mtx_unlock(&chain->acquire_mutex);
++
++   if (chain->sw.previous)
++      SelectObject(chain->sw.dc, chain->sw.previous);
++   if (chain->sw.bmp)
++      DeleteObject(chain->sw.bmp);
++   if (chain->sw.dc)
++      DeleteDC(chain->sw.dc);
++   if (chain->sw.window_dc)
++      ReleaseDC(chain->wnd, chain->sw.window_dc);
++   return 0;
++}
++
++static VkResult
++wsi_win32_start_present_thread(struct wsi_win32_swapchain *chain,
++                               const VkAllocationCallbacks *allocator)
++{
++   chain->sw.queue = (struct wsi_win32_present *)
++      vk_zalloc(allocator, chain->base.image_count * sizeof(chain->sw.queue[0]), 8,
++                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   chain->sw.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
++   /* An ordinary timer can be 15 ms late. */
++   chain->sw.timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                            TIMER_ALL_ACCESS);
++   if (!chain->sw.timer)
++      chain->sw.timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
++   if (!chain->sw.queue || !chain->sw.wake || !chain->sw.timer ||
++       u_thread_create(&chain->sw.thread, wsi_win32_present_thread, chain) != thrd_success)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   chain->sw.running = true;
++   return VK_SUCCESS;
++}
++
++static void
++wsi_win32_stop_present_thread(struct wsi_win32_swapchain *chain)
++{
++   if (chain->sw.running) {
++      mtx_lock(&chain->acquire_mutex);
++      chain->sw.stop = true;
++      mtx_unlock(&chain->acquire_mutex);
++      SetEvent(chain->sw.wake);
++      thrd_join(chain->sw.thread, NULL);
++   }
++   if (chain->sw.timer)
++      CloseHandle(chain->sw.timer);
++   if (chain->sw.wake)
++      CloseHandle(chain->sw.wake);
++   vk_free(&chain->base.alloc, chain->sw.queue);
++}
++
++static VkResult
++wsi_win32_wait_for_present(struct wsi_swapchain *drv_chain,
++                           uint64_t present_id, uint64_t timeout)
++{
++   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)drv_chain;
++   const uint64_t abs_timeout = os_time_get_absolute_timeout(timeout);
++   struct timespec abs_timespec;
++   timespec_from_nsec(&abs_timespec, abs_timeout);
++
++   VkResult result = VK_SUCCESS;
++   mtx_lock(&chain->acquire_mutex);
++   while (chain->sw.done_present_id < present_id) {
++      result = chain->status;
++      if (result != VK_SUCCESS)
++         break;
++      if (abs_timeout == OS_TIMEOUT_INFINITE) {
++         u_cnd_monotonic_wait(&chain->acquire_cond, &chain->acquire_mutex);
++      } else if (u_cnd_monotonic_timedwait(&chain->acquire_cond, &chain->acquire_mutex,
++                                           &abs_timespec) == thrd_timedout &&
++                 chain->sw.done_present_id < present_id) {
++         result = VK_TIMEOUT;
++         break;
++      }
++   }
++   mtx_unlock(&chain->acquire_mutex);
++   return result;
++}
++
++static void
++wsi_win32_set_present_mode(struct wsi_swapchain *drv_chain, VkPresentModeKHR mode)
++{
++   drv_chain->present_mode = mode;
++}
++
+ static bool
+ wsi_win32_find_idle_image(struct wsi_win32_swapchain *chain,
+                           uint32_t *out_image_index)
+@@ -751,6 +986,9 @@ wsi_win32_acquire_idle_cpu_image_locked(struct wsi_win32_swapchain *chain,
+          return VK_TIMEOUT;
+       else if (ret != thrd_success)
+          return VK_ERROR_OUT_OF_DATE_KHR;
++      /* The present thread may have given up. */
++      if (chain->status != VK_SUCCESS)
++         return chain->status;
+    } while (!wsi_win32_find_idle_image(chain, out_image_index));
+ 
+    return VK_SUCCESS;
+@@ -864,29 +1102,19 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+    if (chain->dxgi)
+       return wsi_win32_queue_present_dxgi(chain, image, damage);
+ 
+-   char *ptr = (char *)image->base.cpu_map;
+-   char *dptr = (char *)image->sw.ppvBits;
+-   /* 32-bit GDI bitmaps are BGRA. */
+-   const bool swap_rb = chain->base.image_info.create.format == VK_FORMAT_R8G8B8A8_UNORM;
+-
+-   for (unsigned h = 0; h < chain->extent.height; h++) {
+-      if (swap_rb) {
+-         const uint32_t *src = (const uint32_t *)ptr;
+-         uint32_t *dst = (uint32_t *)dptr;
+-         for (unsigned w = 0; w < chain->extent.width; w++)
+-            dst[w] = (src[w] & 0xff00ff00) | ((src[w] >> 16) & 0xff) | ((src[w] & 0xff) << 16);
+-      } else {
+-         memcpy(dptr, ptr, chain->extent.width * 4);
+-      }
+-      dptr += image->sw.bmp_row_pitch;
+-      ptr += image->base.row_pitches[0];
+-   }
+-   if (!StretchBlt(chain->chain_dc, 0, 0, chain->extent.width, chain->extent.height, image->sw.dc, 0, 0, chain->extent.width, chain->extent.height, SRCCOPY))
+-      chain->status = VK_ERROR_MEMORY_MAP_FAILED;
+-
+-   wsi_win32_set_image_idle(chain, image);
++   mtx_lock(&chain->acquire_mutex);
++   image->state = WSI_IMAGE_QUEUED;
++   assert(chain->sw.queued < chain->base.image_count);
++   chain->sw.queue[chain->sw.queued++] = {
++      image_index,
++      present_id,
++      chain->base.present_mode,
++   };
++   const VkResult status = chain->status;
++   mtx_unlock(&chain->acquire_mutex);
++   SetEvent(chain->sw.wake);
+ 
+-   return chain->status;
++   return status;
+ }
+ 
+ /* Flip-model swapchains can't have sRGB formats, but sRGB views of their
+@@ -1075,6 +1303,16 @@ wsi_win32_surface_create_swapchain(
+       chain->base.image_count++;
+    }
+ 
++   if (!chain->dxgi) {
++      chain->base.waits_for_image = true;
++      chain->base.wait_for_present = wsi_win32_wait_for_present;
++      chain->base.wait_for_present2 = wsi_win32_wait_for_present;
++      chain->base.set_present_mode = wsi_win32_set_present_mode;
++      result = wsi_win32_start_present_thread(chain, allocator);
++      if (result != VK_SUCCESS)
++         goto fail;
++   }
++
+    *swapchain_out = &chain->base;
+ 
+    return VK_SUCCESS;

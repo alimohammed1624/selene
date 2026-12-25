@@ -13,8 +13,9 @@ if [[ ${KEEP:-0} != 1 ]]; then
 fi
 : > "$vm/driver.log"
 "$here/ssh.sh" --put "$root"/build/kmd/selene.{sys,inf} "$root"/build/mesa/out/v* "$root/build/kmd/adapters.exe" "$here/install-driver.ps1"
-timeout 30 "$here/ssh.sh" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\selene\install-driver.ps1 -Name selene' 2>&1 | tail -3
-timeout 15 "$here/ssh.sh" 'C:\selene\adapters.exe; exit $LASTEXITCODE'; rc=$?
-timeout 15 "$here/ssh.sh" 'Get-WinEvent -LogName Microsoft-Windows-DxgKrnl-Admin -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { "windows: {0:HH:mm:ss} {1}" -f $_.TimeCreated, $_.Message }'
+timeout 180 "$here/ssh.sh" 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\selene\install-driver.ps1 -Name selene' 2>&1 | tail -3
+# Windows can take a minute to check a program that it has not seen before.
+timeout 150 "$here/ssh.sh" 'C:\selene\adapters.exe; exit $LASTEXITCODE'; rc=$?
+timeout 60 "$here/ssh.sh" 'Get-WinEvent -LogName Microsoft-Windows-DxgKrnl-Admin -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { "windows: {0:HH:mm:ss} {1}" -f $_.TimeCreated, $_.Message }'
 echo "-- driver log"; tr -d '\000' < "$vm/driver.log" | uniq -c | head -n 80
 exit $rc

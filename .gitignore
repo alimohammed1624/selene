@@ -9,3 +9,4 @@
 *.key
 *.iso
 *.qcow2
+__pycache__/

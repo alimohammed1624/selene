@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 16:06:22 +0530
+Subject: [PATCH] vkd3d: Do not release the budget lock twice
+
+When the resizable BAR budget rules out every candidate memory type, or the
+last allocation fails, the loop ends with rebar_budget still set although the
+lock was released. The code after the loop then releases it again. Releasing
+an SRW lock that is not held corrupts it on Windows, and the next allocation
+waits forever.
+---
+ libs/vkd3d/memory.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index 4184f92..8a74371 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1055,6 +1055,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+                             candidate_type_index, memory_info->rebar_current, size, memory_info->rebar_budget);
+                 }
+                 pthread_mutex_unlock(&memory_info->budget_lock);
++                rebar_budget = false;
+                 continue;
+             }
+         }
+@@ -1074,6 +1075,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+             {
+                 if (rebar_budget && respect_budget)
+                     pthread_mutex_unlock(&memory_info->budget_lock);
++                rebar_budget = false;
+                 ERR("Allocation size %"PRIu64" exceeds maximum allocation size on heap %u (%"PRIu64").\n",
+                         allocate_info.allocationSize, heap_index, heap_size);
+                 continue;
+@@ -1096,6 +1098,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+ 
+         if (rebar_budget && respect_budget)
+             pthread_mutex_unlock(&memory_info->budget_lock);
++        rebar_budget = false;
+ 
+         WARN("Failed to allocate %"PRIu64" bytes on memory type %u, vr %d.\n",
+                 size, candidate_type_index, vr);

@@ -1,0 +1,1063 @@
+#!/usr/bin/env python3
+"""Create and run a Windows 11 VM that uses your Linux GPU through Selene."""
+import argparse, ctypes, datetime, fcntl, hashlib, ipaddress, json, mmap, os, re, secrets, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+QEMU = "qemu-system-x86_64"
+GIB = 1 << 30
+DISK_NEEDED = 40 * GIB          # Windows, its updates and some room
+PACKAGES = "See \"What you need\" in setup/README.md."
+DISK_OPTIONS = "format=qcow2,discard=unmap,cache=none,aio=io_uring"
+# Skips flushes, which is fine for an installation: a broken one starts over.
+INSTALL_DISK_OPTIONS = "format=qcow2,discard=unmap,cache=unsafe"
+NOTICE = """\
+Before you start:
+  - Windows will run with test signing on and Secure Boot off. Selene's driver
+    isn't signed by Microsoft yet, and Windows only loads it that way.
+  - Don't run programs you don't trust in this VM. They can send commands
+    straight to graphics code on your Linux system.
+  - Setup accepts the Windows licence terms for you. It does not activate
+    Windows; you need your own licence."""
+
+
+class Problem(Exception):
+    """Something the user has to know or fix."""
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def size(number):
+    return f"{number / GIB:.1f} GB"
+
+
+def run(*command, **options):
+    return subprocess.run([str(part) for part in command], text=True, stdin=subprocess.DEVNULL, capture_output=True, **options)
+
+
+# --- The virtual machine ---------------------------------------------------
+
+class Machine:
+    """One VM and its directory. config.json holds its settings and its stage:
+    installing, windows (Windows and SSH work) or ready."""
+
+    def __init__(self, directory):
+        self.dir = Path(directory).expanduser().absolute()
+        self.config = {}
+        if self.path("config.json").is_file():
+            self.config = json.loads(self.path("config.json").read_text())
+
+    def path(self, name):
+        return self.dir / name
+
+    def save(self, **changes):
+        self.config.update(changes)
+        new = self.path("config.json.new")
+        new.write_text(json.dumps(self.config, indent=2) + "\n")
+        new.replace(self.path("config.json"))
+
+    def lock(self):
+        """Keep two commands from changing the same VM at once."""
+        self.locked = open(self.path("lock"), "w")
+        try:
+            fcntl.flock(self.locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("Another selene command is working on this VM. Wait for it to finish.") from None
+
+    def require(self, *stages):
+        if not self.config:
+            raise Problem(f"There is no VM in {self.dir}. Create one with: selene create --iso PATH")
+        if self.config["stage"] not in stages:
+            raise Problem("This VM isn't finished yet. Run the same \"selene create\" command again to continue.")
+
+    def pid(self):
+        """The process ID of this VM's QEMU, or None. The ID file may be stale."""
+        try:
+            pid = int(self.path("qemu.pid").read_text())
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except (OSError, ValueError):
+            return None
+        return pid if os.fsencode(self.path("qemu.pid")) in command else None
+
+    def qmp(self, *commands):
+        """Send commands to QEMU and return the last answer."""
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(20)
+            sock.connect(short_path(self.path("qmp.sock")))
+            stream = sock.makefile("rw")
+            stream.readline()
+            for name, arguments in (("qmp_capabilities", {}), *commands):
+                stream.write(json.dumps({"execute": name, "arguments": arguments}) + "\n")
+                stream.flush()
+                while "return" not in (reply := json.loads(stream.readline() or '{"error": {"desc": "QEMU closed the connection"}}')):
+                    if "error" in reply:
+                        raise Problem(f"QEMU: {reply['error']['desc']}")
+            return reply["return"]
+
+    def boot(self, install=False, window=None):
+        """Start QEMU and wait until it answers. With window, it opens the VM's
+        screen in a window, through this QEMU -display option."""
+        config, changed = self.config, {}
+        for name in ("ssh_port", "rdp_port"):
+            listen = config["rdp_listen"] if name == "rdp_port" else "127.0.0.1"
+            if not port_free(listen, config.get(name, 0)):
+                changed[name] = free_port(listen, {config.get("ssh_port"), config.get("rdp_port"), *changed.values()})
+        if changed:
+            self.save(**changed)
+        code, code_format, _, vars_format = config["firmware"]
+        disk = INSTALL_DISK_OPTIONS if install else DISK_OPTIONS
+        media = []
+        if install:
+            for index, (name, path) in enumerate((("windows", config["iso"]), ("answers", self.path("answers.iso")))):
+                media += ["-drive", f"if=none,id={name},media=cdrom,readonly=on,file={escape(path)}",
+                          "-device", f"ide-cd,bus=ide.{index},drive={name}" + (",bootindex=1" if name == "windows" else "")]
+        if config.get("games_disk"):
+            media += ["-drive", f"if=none,id=games,{disk},file={escape(config['games_disk'])}", "-device", "nvme,serial=selene1,drive=games"]
+        width, height = config["resolution"]
+        command = [
+            QEMU, "-name", "selene", "-pidfile", self.path("qemu.pid"),
+            "-machine", "q35,accel=kvm,smm=off,memory-backend=mem",
+            "-object", f"memory-backend-memfd,id=mem,size={config['memory']}G,share=on", "-m", f"{config['memory']}G",
+            "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer",
+            "-smp", f"{config['cpus']},sockets=1,cores={config['cpus']}", "-rtc", "base=localtime",
+            "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
+            "-drive", f"if=pflash,format={code_format},readonly=on,file={escape(code)}",
+            "-drive", f"if=pflash,format={vars_format},file={escape(self.path('vars.fd'))}",
+            "-drive", f"if=none,id=system,{disk},file=disk.qcow2",
+            "-device", "nvme,serial=selene0,drive=system,bootindex=0",
+            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{config['ssh_port']}-:22,hostfwd=tcp:{config['rdp_listen']}:{config['rdp_port']}-:3389",
+            "-device", "e1000e,netdev=net",
+            "-device", "qemu-xhci,id=usb", "-device", "usb-tablet,id=pointer,bus=usb.0",
+            "-chardev", "socket,id=gamepad,path=gamepad.sock,server=on,wait=off", "-device", "usb-redir,chardev=gamepad,bus=usb.0",
+            "-device", f"VGA,edid=on,xres={width},yres={height},vgamem_mb=64",
+            *gpu_options(config["render_node"], config["hostmem"], window),
+            "-audiodev", f"{sound_system()},id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound",
+            "-qmp", "unix:qmp.sock,server=on,wait=off", "-serial", "file:serial.log", *media]
+        for name in ("qmp.sock", "gamepad.sock", "qemu.pid"):
+            self.path(name).unlink(missing_ok=True)
+        with open(self.path("qemu.log"), "w") as log:
+            process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                       start_new_session=True, cwd=self.dir)     # relative names keep socket paths short
+        for _ in range(100):
+            if process.poll() is not None:
+                break
+            try:
+                self.qmp()
+                return
+            except (OSError, ValueError):
+                time.sleep(0.1)
+        raise Problem(f"QEMU did not start:\n{self.path('qemu.log').read_text().strip()}")
+
+    # Remote access
+
+    def ssh_options(self):
+        return ["-i", self.path("id"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                "-o", "HostKeyAlias=selene", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile=\"{self.path('known_hosts')}\"",
+                "-o", "ServerAliveInterval=15", "-o", "LogLevel=ERROR", "-F", "none"]
+
+    def ssh(self, command, timeout=60):
+        """Run a PowerShell command in Windows as administrator."""
+        try:
+            return run("ssh", "-p", self.config["ssh_port"], *self.ssh_options(), "selene@127.0.0.1", command, timeout=timeout)
+        except subprocess.TimeoutExpired as late:
+            return subprocess.CompletedProcess(late.cmd, 255, "", f"no answer after {timeout} s")
+
+    def reachable(self):
+        return self.ssh("exit 0", 8).returncode == 0
+
+    def wait_reachable(self, seconds=600):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.reachable():
+                return
+            if not self.pid():
+                raise Problem(f"The VM stopped while Windows was starting. QEMU's messages are in {self.path('qemu.log')}")
+            time.sleep(1)
+        raise Problem(f"Windows did not answer within {seconds // 60} minutes. {self.picture()}")
+
+    def picture(self):
+        """Save what the VM shows, to explain a failure."""
+        try:
+            self.qmp(("screendump", {"filename": str(self.path("screen.png")), "format": "png"}))
+            return f"Its screen is saved in {self.path('screen.png')}"
+        except (Problem, OSError, ValueError):
+            return ""
+
+    def shut_down(self, seconds=900):
+        """Ask Windows to shut down and wait. It may install updates first."""
+        if self.ssh("shutdown.exe /s /t 0", 20).returncode:
+            self.qmp(("system_powerdown", {}))
+        if not self.wait_stopped(seconds):
+            raise Problem("Windows is still shutting down, perhaps installing updates. Try again later, or cut the power with: selene stop --force")
+
+    def cut_power(self):
+        try:
+            self.qmp(("quit", {}))
+        except (Problem, OSError, ValueError):
+            pass
+        if not self.wait_stopped(10) and (pid := self.pid()):
+            os.kill(pid, signal.SIGKILL)
+            self.wait_stopped(10)
+
+    def wait_stopped(self, seconds):
+        end = time.monotonic() + seconds
+        while self.pid():
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.5)
+        return True
+
+
+def escape(path):
+    """QEMU separates options with commas; a doubled comma is a plain one."""
+    return str(path).replace(",", ",,")
+
+
+def short_path(path):
+    """Unix socket names hold about 100 characters, so go through /proc for long ones."""
+    if len(os.fsencode(path)) < 100:
+        return str(path)
+    short_path.directory = os.open(path.parent, os.O_PATH)
+    return f"/proc/self/fd/{short_path.directory}/{path.name}"
+
+
+def gpu_options(render_node, hostmem, window=None):
+    display = window or f"egl-headless,rendernode={render_node}"
+    return ["-vga", "none", "-device", f"virtio-gpu-gl-pci,blob=on,venus=on,hostmem={hostmem}M", "-display", display]
+
+
+def sound_system():
+    """How QEMU can play sound on this computer now, or none."""
+    known = run(QEMU, "-audiodev", "help").stdout.split()
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    for name, connection in (("pipewire", "pipewire-0"), ("pa", "pulse/native")):
+        if name in known and (runtime / connection).exists():
+            return name
+    return "none"
+
+
+def port_free(listen, port):
+    if not port:
+        return False
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((listen, port))
+        except OSError:
+            return False
+    return True
+
+
+def free_port(listen, taken):
+    while True:
+        port = 20000 + secrets.randbelow(12000)     # below the range Linux hands out itself
+        if port not in taken and port_free(listen, port):
+            return port
+
+
+# --- Checks before anything is created -------------------------------------
+
+def vulkan_gpus():
+    """(vendor, device, name) of each real GPU the host's Vulkan loader finds."""
+    vulkan = ctypes.CDLL("libvulkan.so.1")
+    create = (ctypes.c_uint64 * 8)(1)               # VkInstanceCreateInfo with every option empty
+    instance, count = ctypes.c_void_p(), ctypes.c_uint32(16)
+    if vulkan.vkCreateInstance(create, None, ctypes.byref(instance)):
+        return []
+    devices, gpus = (ctypes.c_void_p * 16)(), []
+    vulkan.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), devices)
+    for device in devices[:count.value]:
+        properties = (ctypes.c_uint32 * 1024)()     # VkPhysicalDeviceProperties, with room to spare
+        vulkan.vkGetPhysicalDeviceProperties(ctypes.c_void_p(device), properties)
+        if properties[4] != 4:                      # VK_PHYSICAL_DEVICE_TYPE_CPU
+            gpus.append((properties[2], properties[3], bytes(properties)[20:276].split(b"\0")[0].decode(errors="replace")))
+    vulkan.vkDestroyInstance(instance, None)
+    return gpus
+
+
+def find_gpu(wanted):
+    """The render node to use and the name of its GPU."""
+    nodes = [Path(wanted)] if wanted else sorted(Path("/dev/dri").glob("renderD*"))
+    if not nodes or not nodes[0].exists():
+        raise Problem("Linux shows no GPU that programs can use (no /dev/dri/renderD* device). Check that your graphics driver is loaded.")
+    usable = [node for node in nodes if os.access(node, os.R_OK | os.W_OK)]
+    if not usable:
+        raise Problem(f"You aren't allowed to use the GPU at {nodes[0]}. Usually adding your user to the \"render\" group and logging in again fixes that.")
+    try:
+        gpus = vulkan_gpus()
+    except OSError:
+        raise Problem(f"The Vulkan loader (libvulkan.so.1) is missing. {PACKAGES}") from None
+    for node in usable:
+        device = Path("/sys/class/drm", node.name, "device")
+        try:
+            ids = tuple(int((device / name).read_text(), 16) for name in ("vendor", "device"))
+        except (OSError, ValueError):
+            continue
+        for vendor, number, name in gpus:
+            if (vendor, number) == ids:
+                return str(node), name
+    raise Problem(f"No Vulkan driver works for the GPU at {usable[0]}. Install the Vulkan driver for your graphics card. {PACKAGES}")
+
+
+def find_firmware():
+    """[code, format, variables, format] of a UEFI firmware without Secure Boot,
+    from the descriptions that Linux distributions install for QEMU."""
+    for path in sorted(Path("/usr/share/qemu/firmware").glob("*.json"), key=lambda path: path.name):
+        try:
+            about = json.loads(path.read_text())
+            targets = [name for target in about["targets"] if target["architecture"] == "x86_64" for name in target["machines"]]
+            code, variables = about["mapping"]["executable"], about["mapping"]["nvram-template"]
+        except (OSError, ValueError, KeyError):
+            continue
+        unwanted = {"secure-boot", "requires-smm", "enrolled-keys"} & set(about.get("features", []))
+        if any("q35" in name for name in targets) and not unwanted and Path(code["filename"]).is_file() and Path(variables["filename"]).is_file():
+            return [code["filename"], code["format"], variables["filename"], variables["format"]]
+    raise Problem(f"The UEFI firmware for virtual machines (OVMF) is missing. {PACKAGES}")
+
+
+def check_kvm():
+    if not Path("/dev/kvm").exists():
+        raise Problem("KVM isn't available (no /dev/kvm). Turn on virtualization (AMD-V or VT-x) in your computer's firmware settings.")
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise Problem("You aren't allowed to use KVM. Usually adding your user to the \"kvm\" group and logging in again fixes that.")
+
+
+def check_programs():
+    missing = [name for name in ("qemu-img", "ssh", "scp", "ssh-keygen") if not shutil.which(name)]
+    if not iso_tool():
+        missing.append("xorriso")
+    if missing:
+        raise Problem(f"These programs are missing: {', '.join(missing)}. {PACKAGES}")
+
+
+def find_freerdp():
+    for name in ("xfreerdp3", "sdl-freerdp3", "xfreerdp", "sdl-freerdp"):
+        if shutil.which(name) and "version 3." in run(name, "/version").stdout:
+            return name
+    raise Problem(f"FreeRDP 3 is missing. {PACKAGES}")
+
+
+def iso_tool():
+    return next((name for name in ("xorriso", "genisoimage", "mkisofs") if shutil.which(name)), None)
+
+
+def check_memory(gigabytes):
+    free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
+    if free < (gigabytes + 1) * GIB:
+        raise Problem(f"The VM needs {gigabytes} GB of memory, and only {size(free)} is free. Close some programs, or give the VM less with --memory (at least 4).")
+
+
+def check_disk(directory):
+    directory = next(path for path in (directory, *directory.parents) if path.exists())
+    if not os.access(directory, os.W_OK):
+        raise Problem(f"You can't write to {directory}. Choose another place with --dir.")
+    free = shutil.disk_usage(directory).free
+    if free < DISK_NEEDED:
+        raise Problem(f"The VM needs {size(DISK_NEEDED)} of free disk space, and {directory} has {size(free)}. Choose another place with --dir.")
+
+
+def check_render_server():
+    """QEMU's GPU library runs Vulkan in a helper program, at a path built into it."""
+    try:
+        ctypes.CDLL("libvirglrenderer.so.1")
+    except OSError:
+        raise Problem(f"The virglrenderer library is missing. {PACKAGES}") from None
+    library = next(line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines() if "libvirglrenderer" in line)
+    helper = re.search(rb"/[\w/.+-]+/virgl_render_server", Path(library).read_bytes())
+    if helper and not os.access(helper[0], os.X_OK):
+        raise Problem(f"virglrenderer was installed without Vulkan support: {helper[0].decode()} is missing. {PACKAGES}")
+
+
+def check_games(directory, name):
+    if not directory.is_dir() or not os.access(directory, os.W_OK):
+        raise Problem(f"The games directory {directory} doesn't exist or you can't write to it.")
+    if (directory / f"selene-games-{name}.qcow2").exists():
+        raise Problem(f"{directory} already has a games disk for a VM named {name}. Move it away or choose another directory.")
+
+
+def warn_disk(sizes):
+    """Disks grow as Windows fills them. Say so if they can outgrow the drive."""
+    drives = {}
+    for directory, gigabytes in sizes.items():
+        place = next(path for path in (directory, *directory.parents) if path.exists())
+        entry = drives.setdefault(place.stat().st_dev, [place, 0])
+        entry[1] += gigabytes
+    for directory, gigabytes in drives.values():
+        free = shutil.disk_usage(directory).free
+        if free < gigabytes * GIB:
+            say(f"  Note: {directory} has {size(free)} free. The VM pauses if its disk outgrows that.")
+
+
+def check_qemu(render_node):
+    """Start an empty, paused VM with the same graphics devices."""
+    if not shutil.which(QEMU):
+        raise Problem(f"QEMU is missing. {PACKAGES}")
+    text = run(QEMU, "-device", "virtio-gpu-gl-pci,help").stdout
+    if "venus=" not in text or "blob=" not in text:
+        raise Problem(f"This QEMU can't share the GPU: it has no virtio-gpu-gl device with Venus. You need QEMU 9.2 or newer with its OpenGL and virtio-gpu parts. {PACKAGES}")
+    parts = {"GTK windows": ("-display", "gtk"), "USB redirection": ("-device", '"usb-redir"')}
+    if missing := [name for name, (option, part) in parts.items() if part not in run(QEMU, option, "help").stdout]:
+        raise Problem(f"This QEMU has no support for {', '.join(missing)}. {PACKAGES}")
+    if not render_node:
+        return
+    trial = subprocess.run([QEMU, "-machine", "q35,accel=kvm,memory-backend=mem", "-object", "memory-backend-memfd,id=mem,size=256M,share=on",
+                            "-m", "256M", "-S", "-nodefaults", "-qmp", "stdio", *gpu_options(render_node, 512)],
+                           input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', text=True, capture_output=True, timeout=30)
+    if trial.returncode or '"SHUTDOWN"' not in trial.stdout:
+        raise Problem(f"QEMU can't start with the shared GPU. It says:\n    {trial.stderr.strip() or trial.stdout.strip()}")
+
+
+def check_iso(path):
+    """The edition name to install and the language of a Windows ISO."""
+    if not path.is_file():
+        raise Problem(f"There is no file {path}. Download the Windows 11 ISO from https://www.microsoft.com/software-download/windows11")
+    if not os.access(path, os.R_OK):
+        raise Problem(f"You aren't allowed to read {path}.")
+    images = windows_images(path)
+    if not images:
+        raise Problem(f"{path.name} doesn't look like a Windows installation ISO.")
+    names = [image.findtext("NAME", "?") for image in images]
+    for image in images:
+        about = image.find("WINDOWS")
+        if about.findtext("EDITIONID") != "Professional":
+            continue
+        if about.findtext("ARCH") != "9":
+            raise Problem(f"{path.name} is not for 64-bit PCs (x64).")
+        if int(about.findtext("VERSION/BUILD", "0")) < 22000:
+            raise Problem(f"{path.name} contains {image.findtext('NAME')}. Selene needs Windows 11.")
+        return image.findtext("NAME"), about.findtext("LANGUAGES/DEFAULT", "en-US")
+    raise Problem(f"{path.name} has no Windows 11 Pro, which Remote Desktop needs. It has: {', '.join(names)}.")
+
+
+def windows_images(path):
+    """Each installable Windows in an ISO. Its image file ends with a description
+    in XML, which can be found without unpacking the ISO."""
+    start, end = "<WIM>".encode("utf-16-le"), "</WIM>".encode("utf-16-le")
+    if not path.stat().st_size:
+        return []
+    with open(path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        position = len(data)
+        while (position := data.rfind(start, 0, position)) >= 0:
+            stop = data.find(end, position, position + (4 << 20))
+            try:
+                images = ElementTree.fromstring(data[position:stop + len(end)].decode("utf-16-le")).findall("IMAGE")
+            except (ElementTree.ParseError, UnicodeDecodeError):
+                continue
+            images = [image for image in images if image.findtext("WINDOWS/EDITIONID", "WindowsPE") != "WindowsPE"]
+            if images:
+                return images
+    return []
+
+
+def check_bundle(directory):
+    """Compare every file with the manifest. Returns the manifest."""
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text())
+    except (OSError, ValueError):
+        raise Problem(f"There is no driver bundle in {directory}. Leave out --bundle to download the drivers, or build them and run setup/bundle.sh.") from None
+    if manifest.get("format") != 1:
+        raise Problem("This driver bundle is for another version of this program.")
+    listed = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+    found = {path.relative_to(directory).as_posix(): path for path in directory.rglob("*") if not path.is_dir()}
+    found.pop("manifest.json")
+    if set(found) != set(listed):
+        raise Problem(f"The driver bundle doesn't match its manifest: {', '.join(sorted(set(found) ^ set(listed)))}")
+    for name, path in found.items():
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != listed[name]:
+            raise Problem(f"{name} in the driver bundle is damaged or was changed.")
+    return manifest
+
+
+def local_bundle(options):
+    """The bundle named by the user or built in this directory, or None."""
+    built = HERE.parent / "build/bundle"
+    return options.bundle or (built if (built / "manifest.json").is_file() else None)
+
+
+def find_bundle(options):
+    """The directory of the driver bundle. Downloads the published one if there is no other."""
+    if bundle := local_bundle(options):
+        return bundle
+    release = json.loads((HERE / "release.json").read_text())
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "selene"
+    bundle = cache / f"drivers-{release['sha256'][:16]}"
+    if (bundle / "manifest.json").is_file():
+        return bundle
+    cache.mkdir(parents=True, exist_ok=True)
+    say(f"Downloading Selene's drivers ({release['size'] / 1e6:.0f} MB)")
+    with tempfile.TemporaryDirectory(dir=cache) as scratch:
+        archive, unpacked = Path(scratch, "archive"), Path(scratch, "bundle")
+        download(release, archive)
+        unpacked.mkdir()
+        with tarfile.open(archive) as tar:
+            for member in tar:
+                target = unpacked / member.name
+                if not member.isfile() or ".." in target.parts or unpacked not in target.parents:
+                    raise Problem(f"The driver download holds an unexpected entry: {member.name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as source, open(target, "wb") as file:
+                    shutil.copyfileobj(source, file)
+        check_bundle(unpacked)
+        shutil.rmtree(bundle, ignore_errors=True)
+        unpacked.rename(bundle)
+    return bundle
+
+
+def download(release, path):
+    """Fetch the published drivers. Only the file with the known checksum is accepted."""
+    for attempt in range(6):
+        if attempt:
+            time.sleep(3)
+        try:
+            with urllib.request.urlopen(release["url"], timeout=30) as source, open(path, "wb") as file:
+                shutil.copyfileobj(source, file)
+        except OSError as error:                    # includes every network error
+            reason = error
+            continue
+        if hashlib.sha256(path.read_bytes()).hexdigest() == release["sha256"]:
+            return
+        reason = "the file is incomplete or was changed"
+    raise Problem(f"The drivers could not be downloaded from {release['url']}: {reason}. Check your internet connection and run the same command again.")
+
+
+def check_all(options, directory):
+    """Run every check and report everything that is missing at once."""
+    problems, found = [], {}
+
+    def check(name, function, *arguments):
+        try:
+            found[name] = function(*arguments)
+        except Problem as problem:
+            problems.append(str(problem))
+
+    check("kvm", check_kvm)
+    check("gpu", find_gpu, options.gpu)
+    check("qemu", check_qemu, found["gpu"][0] if "gpu" in found and "kvm" in found else None)
+    check("render server", check_render_server)
+    check("firmware", find_firmware)
+    check("programs", check_programs)
+    check("freerdp", find_freerdp)
+    check("memory", check_memory, options.memory)
+    check("disk", check_disk, directory)
+    if options.games_dir:
+        check("games", check_games, options.games_dir.expanduser().absolute(), directory.name)
+    if bundle := local_bundle(options):             # otherwise it is downloaded once you agreed
+        check("bundle", check_bundle, bundle)
+    check("iso", check_iso, options.iso)
+    if problems:
+        raise Problem("Your system isn't ready yet:\n" + "\n".join(f"  - {problem}" for problem in problems))
+    return found
+
+
+# --- Commands ----------------------------------------------------------------
+
+def create(machine, options):
+    if machine.dir.exists() and not machine.config and any(machine.dir.iterdir()):
+        raise Problem(f"{machine.dir} already holds other files. Choose an empty or new directory with --dir.")
+    if machine.config.get("stage") == "ready":
+        raise Problem(f"The VM in {machine.dir} is already finished. Open it with: selene connect")
+    started = time.monotonic()
+    if not machine.config:
+        if not options.iso:
+            raise Problem("Name your Windows 11 ISO with --iso PATH. You can download it from https://www.microsoft.com/software-download/windows11")
+        options.iso = options.iso.expanduser().resolve()
+        games = options.games_dir and options.games_dir.expanduser().absolute() / f"selene-games-{machine.dir.name}.qcow2"
+        say("Checking your system")
+        found = check_all(options, machine.dir)
+        node, gpu = found["gpu"]
+        say(f"  GPU: {gpu}\n  VM:  {options.memory} GB memory, {options.cpus} CPUs, up to {options.disk} GB disk, in {machine.dir}")
+        if games:
+            say(f"  Games disk: up to {options.games_disk} GB, {games}")
+        warn_disk({machine.dir: options.disk, **({games.parent: options.games_disk} if games else {})})
+        say(f"\n{NOTICE}\n")
+        confirm("Create the VM?", options.yes)
+        options.bundle = find_bundle(options)
+        machine.dir.mkdir(parents=True, exist_ok=True)
+        machine.dir.chmod(0o700)
+        machine.lock()
+        image, language = found["iso"]
+        machine.save(stage="installing", iso=str(options.iso), image=image, language=language, memory=options.memory, cpus=options.cpus, disk=options.disk,
+                     resolution=options.resolution, hostmem=options.hostmem, render_node=node, firmware=found["firmware"], rdp_listen=options.rdp_listen,
+                     games_disk=str(games) if games else None, games_size=options.games_disk)
+    else:
+        machine.lock()
+        options.bundle = find_bundle(options)
+        check_bundle(options.bundle)
+        say(f"Continuing the setup in {machine.dir}")
+    if machine.config["stage"] == "installing":
+        install_windows(machine)
+    install_drivers(machine, options.bundle)
+    minutes = (time.monotonic() - started) / 60
+    used = sum(path.stat().st_blocks * 512 for path in machine.dir.iterdir() if path.is_file())
+    say(f"\nReady after {minutes:.0f} minutes, using {size(used)} of disk.\n"
+        f"  Desktop:  selene connect\n  Password: in {machine.path('password')} (user name: selene)")
+
+
+def prepare_install(machine):
+    """Write the keys, the answer disc and an empty disk. Starts over each time."""
+    config = machine.config
+    if not machine.path("password").exists():
+        machine.path("password").write_text(f"Aa1{secrets.token_hex(12)}\n")
+    for name in ("known_hosts", "id", "id.pub"):
+        machine.path(name).unlink(missing_ok=True)
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "selene", "-f", machine.path("id"), check=True)
+    answers = machine.path("answers")
+    shutil.rmtree(answers, ignore_errors=True)
+    answers.mkdir()
+    text = (HERE / "guest/autounattend.xml.in").read_text()
+    for name, value in (("LANGUAGE", config["language"]), ("IMAGE", config["image"]), ("TIMEZONE", time_zone()), ("PASSWORD", machine.path("password").read_text().strip())):
+        text = text.replace(f"@{name}@", value.replace("&", "&amp;").replace("<", "&lt;"))
+    (answers / "autounattend.xml").write_text(text)
+    shutil.copy(HERE / "guest/first-logon.ps1", answers)
+    shutil.copy(machine.path("id.pub"), answers)
+    tool = ["xorriso", "-as", "mkisofs"] if iso_tool() == "xorriso" else [iso_tool()]
+    run(*tool, "-quiet", "-J", "-r", "-V", "SELENE", "-o", machine.path("answers.iso"), answers, check=True)
+    shutil.rmtree(answers)
+    shutil.copyfile(config["firmware"][2], machine.path("vars.fd"))
+    disks = {machine.path("disk.qcow2"): config["disk"], **({Path(config["games_disk"]): config["games_size"]} if config["games_disk"] else {})}
+    for path, gigabytes in disks.items():
+        path.unlink(missing_ok=True)
+        run("qemu-img", "create", "-q", "-f", "qcow2", path, f"{gigabytes}G", check=True)
+
+
+def time_zone():
+    name = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
+    return name if re.fullmatch(r"[A-Za-z0-9_+/-]+", name) else ""
+
+
+def install_windows(machine):
+    if machine.pid():
+        say("Windows is still installing")
+    else:
+        if machine.path("disk.qcow2").exists():
+            say("The last installation was cut off, so Windows installs again from the start")
+        prepare_install(machine)
+        machine.boot(install=True)
+        say("Installing Windows. This takes 10 to 30 minutes and needs no input")
+    begin = active = time.monotonic()
+    copying, shown, step, traffic = False, 0, "", None
+
+    def report(text):
+        say(f"  {datetime.timedelta(seconds=int(time.monotonic() - begin))}  {text}")
+
+    while True:
+        for step in re.findall(r"selene: ([^\r\n]+)", machine.path("serial.log").read_bytes().decode(errors="replace"))[shown:]:
+            shown += 1
+            if step.startswith("FAILED: "):
+                machine.cut_power()
+                raise Problem(f"{step[8:].strip()} Then run the same command again: it starts the installation over.")
+            report(step.strip())
+        if not machine.pid():
+            raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. Run the same command again to start over.")
+        if shown and "restarting" in step and machine.reachable():
+            break
+        drives = {drive["device"]: drive["stats"] for drive in machine.qmp(("query-blockstats", {}))}
+        if not copying:
+            # Windows Setup is loaded once the disc was read far beyond the boot loader.
+            copying = drives["windows"]["rd_bytes"] > 40 << 20
+            if copying:
+                report("Copying Windows to the disk")
+            else:
+                press_key(machine, time.monotonic() - begin)
+        now = [drives[name][key] for name in ("windows", "system") for key in ("rd_bytes", "wr_bytes")]
+        if now != traffic:
+            traffic, active = now, time.monotonic()
+        elif time.monotonic() - active > 300:
+            picture = machine.picture()
+            machine.cut_power()
+            raise Problem(f"The installation stopped making progress. {picture}. Run the same command again to start over.")
+        time.sleep(1)
+    os.sync()                   # the installation did not wait for the drive
+    machine.save(stage="windows")
+    # The disc holds the password and is no longer needed.
+    machine.qmp(("eject", {"device": "answers", "force": True}), ("eject", {"device": "windows", "force": True}))
+    machine.path("answers.iso").unlink(missing_ok=True)
+
+
+def press_key(machine, seconds):
+    """Answer the "Press any key to boot from CD" prompt, or restart if it was missed."""
+    if seconds % 60 > 58:
+        machine.qmp(("system_reset", {}))
+    else:
+        machine.qmp(("send-key", {"keys": [{"type": "qcode", "data": "ret"}]}))
+
+
+def install_drivers(machine, bundle):
+    manifest = check_bundle(bundle)
+    if not machine.pid():
+        machine.boot()
+    machine.wait_reachable()
+    say(f"Installing Selene {manifest['version']} in Windows")
+    folder = "C:/Program Files/Selene/bundle"
+    result = machine.ssh(f"$ErrorActionPreference='Stop'; Remove-Item -Recurse -Force '{folder}' -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+    if result.returncode == 0:
+        result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()),
+                     HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
+    if result.returncode == 0:
+        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1'; exit $LASTEXITCODE", 900)
+    if result.returncode not in (0, 3010 & 255, 3010):
+        raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
+    machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
+    say("Restarting Windows")
+    machine.shut_down()
+    os.sync()
+    machine.boot()
+    machine.wait_reachable()
+    say("Checking the GPU and Remote Desktop")
+    gpu = guest_gpu(machine, 120)
+    if not gpu:
+        raise Problem("The drivers are installed, but programs in Windows can't see your GPU. Run the same command again, or look at the device in Windows' Device Manager.")
+    say(f"  Windows can use: {gpu}")
+    if not rdp_answers(machine):
+        raise Problem("Remote Desktop doesn't answer in the VM.")
+    machine.save(stage="ready", version=manifest["version"], selene_commit=manifest["selene_commit"])
+
+
+def guest_gpu(machine, seconds=20):
+    """The name of the host GPU as Windows programs see it, or None."""
+    end = time.monotonic() + seconds
+    while True:
+        text = machine.ssh("& \"$env:ProgramFiles\\Selene\\vulkaninfo.exe\" --summary 2>$null", 60).stdout
+        if found := re.search(r"deviceName\s*=\s*(Virtio-GPU Venus \(.*\))", text):
+            return found[1] if "llvmpipe" not in found[1] else None
+        if time.monotonic() > end:
+            return None
+        time.sleep(3)
+
+
+def rdp_answers(machine):
+    """Send the first RDP message and look for the answer that asks for NLA."""
+    hello = bytes.fromhex("030000130ee000000000000100080003000000")
+    for _ in range(30):
+        try:
+            with socket.create_connection((connect_address(machine), machine.config["rdp_port"]), 5) as sock:
+                sock.sendall(hello)
+                answer = sock.recv(19)
+                if len(answer) == 19 and answer[5] == 0xD0 and answer[11] == 2 and answer[15] in (2, 8):
+                    return True
+        except OSError:
+            pass
+        time.sleep(1)
+    return False
+
+
+def connect_address(machine):
+    listen = machine.config["rdp_listen"]
+    return "127.0.0.1" if listen == "0.0.0.0" else listen
+
+
+def start(machine, _options):
+    machine.require("ready")
+    machine.lock()
+    ensure_running(machine)
+    say("Windows is running")
+
+
+def ensure_running(machine):
+    if not machine.pid():
+        check_kvm()
+        check_memory(machine.config["memory"])
+        say("Starting Windows")
+        machine.boot()
+    elif machine.qmp(("query-status", {}))["status"] == "io-error":
+        machine.qmp(("cont", {}))
+    machine.wait_reachable()
+
+
+def stop(machine, options):
+    if not machine.config:
+        machine.require()
+    if not machine.pid():
+        return say("Windows is not running")
+    if options.force:
+        machine.cut_power()
+        return say("Power cut")
+    machine.require("ready", "windows")
+    machine.lock()
+    say("Shutting Windows down")
+    machine.shut_down()
+    say("Windows is off")
+
+
+def status(machine, _options):
+    if not machine.config:
+        machine.require()
+    config, pid = machine.config, machine.pid()
+    stages = {"installing": "Windows is not installed yet", "windows": "the drivers are not installed yet"}
+    say(f"Directory:  {machine.dir}")
+    say(f"State:      {'running' if pid else 'off'}" + (f", {stages[config['stage']]}" if config["stage"] in stages else ""))
+    say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(machine.path('disk.qcow2').stat().st_blocks * 512) if machine.path('disk.qcow2').exists() else 'no'} disk used")
+    if "version" in config:
+        say(f"Drivers:    Selene {config['version']} ({config['selene_commit'][:7]})")
+    if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
+        return say("Problem:    Windows is paused because the drive with its disk is full. Free some space, then run: selene start")
+    if pid and config["stage"] == "ready":
+        say(f"GPU:        {guest_gpu(machine) or 'not working in Windows'}")
+        say(f"Desktop:    {connect_address(machine)}:{config['rdp_port']} (RDP), user name selene, password in {machine.path('password')}")
+        say(f"SSH:        ssh -p {config['ssh_port']} -i {machine.path('id')} selene@127.0.0.1")
+
+
+def connect(machine, options):
+    options.freerdp += ["+dynamic-resolution"]
+    options.freerdp += ["/sound"]
+    desktop(machine, [1920, 1080] if options.full_screen else [1600, 900], options)
+
+
+def play(machine, options):
+    if options.window:
+        return play_window(machine, options)
+    say("Ctrl+Alt+Enter switches full screen on and off")
+    # The VM's own sound card plays here directly: 25 ms behind instead of 190 over Remote Desktop.
+    options.freerdp += ["/smart-sizing", "/audio-mode:server"]
+    desktop(machine, machine.config.get("resolution"), options, gamepad=True)
+
+
+def desktop(machine, screen, options, gamepad=False):
+    """Open a Remote Desktop session with FreeRDP and wait until it closes."""
+    machine.require("ready")
+    require_desktop()
+    client = find_freerdp()
+    if not machine.pid():
+        machine.lock()
+        ensure_running(machine)
+        machine.locked.close()
+    if not rdp_answers(machine):
+        raise Problem("Remote Desktop doesn't answer in the VM. Try: selene status")
+    # Windows makes a new certificate now and then, so ask for it over SSH.
+    result = machine.ssh("$h = (Get-CimInstance -Namespace root/cimv2/TerminalServices Win32_TSGeneralSetting).SSLCertificateSHA1Hash; "
+                         "$c = Get-ChildItem \"Cert:\\LocalMachine\\Remote Desktop\", Cert:\\LocalMachine\\My | Where-Object Thumbprint -eq $h; "
+                         "$s = [Security.Cryptography.SHA256]::Create(); -join ($s.ComputeHash($c.RawData) | ForEach-Object { '{0:x2}' -f $_ })")
+    if not re.fullmatch(r"[0-9a-f]{64}", result.stdout.strip()):
+        raise Problem("Windows did not answer over SSH, so its identity can't be checked. Try: selene status")
+    arguments = [f"/v:{connect_address(machine)}:{machine.config['rdp_port']}", "/u:selene", f"/p:{machine.path('password').read_text().strip()}",
+                 f"/cert:fingerprint:sha256:{result.stdout.strip()}", "/auth-pkg-list:none,ntlm", "/t:Windows (Selene)", "+clipboard",
+                 "/network:lan", "/gfx:AVC444", f"/size:{screen[0]}x{screen[1]}", *(["/f"] if options.full_screen else []), *options.freerdp]
+    pad = gamepad_bridge(machine, options) if gamepad else None
+    # Arguments go through standard input: other users can read a program's command line.
+    # Without a Kerberos configuration, it can't ask a server on the internet about the user name.
+    done = subprocess.run([client, "/args-from:stdin"], check=False, input="\n".join(arguments) + "\n", text=True,
+                          env={**os.environ, "KRB5_CONFIG": "/dev/null"})
+    if pad:
+        pad.terminate()
+    if done.returncode not in (0, 1, 2, 11, 12, 13):        # the ways a session ends normally
+        raise Problem(f"FreeRDP stopped with code {done.returncode}.")
+
+
+def play_window(machine, options):
+    """Show the VM's own screen in a QEMU window, with a captured mouse."""
+    machine.require("ready")
+    require_desktop()
+    machine.lock()
+    if machine.pid():
+        say("Windows is running without a window, so it has to restart. Programs that are open in it will close.")
+        confirm("Restart Windows?", options.yes)
+        machine.shut_down()
+    check_memory(machine.config["memory"])
+    say("Starting Windows in a window\n"
+        "  Ctrl+Alt+G  capture the mouse or let it go\n  Ctrl+Alt+F  full screen on and off\n"
+        "Shut down from the Windows start menu when you are done.")
+    machine.boot(window="gtk,gl=on,window-close=off,show-menubar=off," + ("full-screen=on,zoom-to-fit=on" if options.full_screen else "zoom-to-fit=off"))
+    machine.locked.close()      # so that "selene stop" works meanwhile
+    # Games that turn the view need a mouse that reports movement, not positions.
+    machine.qmp(("device_del", {"id": "pointer"}), ("device_add", {"driver": "usb-mouse", "id": "mouse", "bus": "usb.0"}))
+    pad = gamepad_bridge(machine, options)
+    machine.wait_stopped(float("inf"))
+    if pad:
+        pad.terminate()
+    say("Windows is off")
+
+
+def require_desktop():
+    if not os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+        raise Problem("There is no desktop to open a window on. Run this in a terminal on your desktop, not over SSH.")
+
+
+def gamepad_bridge(machine, options):
+    if options.gamepad == "none":
+        return None
+    return subprocess.Popen([sys.executable, "-I", HERE / "gamepad.py", "gamepad.sock", *([options.gamepad] if options.gamepad else [])], cwd=machine.dir)
+
+
+def install_steam(machine, _options):
+    machine.require("ready")
+    ensure_running(machine)
+    say("Downloading Steam from Valve and installing it. This takes 5 minutes, or longer on a slow connection")
+    result = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/install-steam.ps1", "selene@127.0.0.1:C:/Program Files/Selene/")
+    if result.returncode == 0:
+        result = machine.ssh("powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Selene\\install-steam.ps1\"; exit $LASTEXITCODE", 4 * 3600)
+    if result.returncode:
+        raise Problem(f"Steam could not be installed: {windows_error(result)}")
+    say("Steam is installed. To sign in, run \"selene play\" and double-click the Steam icon if its window isn't open")
+
+
+def windows_error(result):
+    """PowerShell's message without the lines about where it happened."""
+    text = re.split(r"\r?\nAt ", result.stderr.strip() or result.stdout.strip())[0]
+    return " ".join(text.split())
+
+
+def game(machine, options):
+    """Run the bundle's Direct3D helper on a game's folder."""
+    machine.require("ready")
+    ensure_running(machine)
+    folder = "$env:ProgramFiles\\Selene\\components\\d3d"
+    action = " -Remove" if options.undo else " -Status" if options.status else ""
+    path = options.path.replace("'", "''")
+    result = machine.ssh(f"if (-not (Test-Path \"{folder}\")) {{ exit 9 }}; "
+                         f"powershell -NoProfile -ExecutionPolicy Bypass -File \"{folder}\\selene-d3d.ps1\" '{path}' -Source \"{folder}\\x64\"{action}; exit $LASTEXITCODE", 300)
+    if result.returncode == 9:
+        raise Problem("The driver bundle in this VM has no Direct3D layers. Run scripts/build-d3d.sh and setup/bundle.sh, then: selene update-drivers")
+    if result.returncode:
+        raise Problem(windows_error(result) or "The helper failed.")
+    say(result.stdout.strip())
+
+
+def settings(machine, options):
+    machine.require("ready", "windows")
+    machine.lock()
+    changed = {name: getattr(options, name) for name in ("memory", "cpus", "resolution", "hostmem") if getattr(options, name)}
+    if not changed:
+        raise Problem("Name what to change, for example: selene settings --memory 16. \"selene status\" shows the settings.")
+    machine.save(**changed)
+    say("Saved." + (" The change takes effect after: selene stop, selene start" if machine.pid() else ""))
+
+
+def update_drivers(machine, options):
+    machine.require("ready")
+    machine.lock()
+    install_drivers(machine, find_bundle(options))
+    say("The drivers are up to date")
+
+
+def remove(machine, options):
+    if not machine.config:
+        machine.require()
+    if machine.pid():
+        raise Problem("Windows is running. Stop it first with: selene stop")
+    machine.lock()
+    names = ["disk.qcow2", "vars.fd", "answers.iso", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
+             "qmp.sock", "gamepad.sock", "screen.png", "lock", "config.json.new", "config.json"]
+    present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
+    if (games := machine.config.get("games_disk")) and os.path.lexists(games):
+        present.insert(0, Path(games))
+    say(f"This deletes the VM in {machine.dir}, with Windows and every file in it:")
+    for path in present:
+        say(f"  {size(path.lstat().st_blocks * 512):>9}  {path.name if path.parent == machine.dir else path}")
+    confirm("Delete it for good?", options.yes)
+    shutil.rmtree(machine.path("answers"), ignore_errors=True)
+    for path in present:
+        path.unlink()
+    try:
+        machine.dir.rmdir()
+        say("Deleted")
+    except OSError:
+        say(f"Deleted. {machine.dir} holds other files, so it stays")
+
+
+def confirm(question, yes):
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise Problem("Nothing was changed. Add --yes to agree without being asked.")
+    if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+        raise Problem("Nothing was changed.")
+
+
+def resolution(text):
+    if not (match := re.fullmatch(r"(\d{3,4})x(\d{3,4})", text)):
+        raise argparse.ArgumentTypeError("write it like 1920x1080")
+    return [int(match[1]), int(match[2])]
+
+
+def address(text):
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        raise argparse.ArgumentTypeError("write an IPv4 address like 192.168.1.10") from None
+
+
+def number(low, high):
+    def parse(text):
+        if not text.isdigit() or not low <= int(text) <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return int(text)
+    return parse
+
+
+def power_of_two(text):
+    if not text.isdigit() or int(text) < 256 or int(text) & int(text) - 1:
+        raise argparse.ArgumentTypeError("must be a power of two from 256, like 16384")
+    return int(text)
+
+
+def default_hardware():
+    """Memory in GB and CPU cores: what a big game wants, but at most half of this computer."""
+    total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / GIB
+    return next((memory for memory in (24, 16, 12, 8) if memory * 2 <= total + 2), 6), max(2, min(8, (os.cpu_count() or 4) // 2))
+
+
+def main():
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--dir", type=Path, default=data / "selene/windows", help="the VM's directory (default: %(default)s)")
+    bundle = argparse.ArgumentParser(add_help=False)
+    bundle.add_argument("--bundle", type=lambda text: Path(text).expanduser().absolute(), help="directory with the drivers (default: build/bundle if you built them, otherwise they are downloaded)")
+    parser = argparse.ArgumentParser(prog="selene", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def command(function, text, *parents):
+        found = commands.add_parser(function.__name__.replace("_", "-"), help=text, description=text, parents=[common, *parents])
+        found.set_defaults(function=function)
+        return found
+
+    new = command(create, "Install Windows with Selene's drivers and remote access, or continue an unfinished setup", bundle)
+    new.add_argument("--iso", type=Path, help="your Windows 11 ISO")
+    new.add_argument("--disk", type=number(64, 8192), default=256, metavar="GB", help="largest size of the Windows disk; it only takes what is used (default: %(default)s)")
+    new.add_argument("--games-dir", type=Path, metavar="DIR", help="add a second disk for games, kept in this directory, for example on another drive")
+    new.add_argument("--games-disk", type=number(16, 16384), default=256, metavar="GB", help="largest size of the games disk (default: %(default)s)")
+    new.add_argument("--gpu", metavar="NODE", help="render node of the GPU to use, like /dev/dri/renderD128")
+    new.add_argument("--rdp-listen", type=address, default="127.0.0.1", metavar="ADDRESS", help="address for Remote Desktop; 0.0.0.0 lets other computers try to log in (default: this computer only)")
+    new.add_argument("--yes", action="store_true", help="agree to the notice without being asked")
+    hardware = command(settings, "Change the VM's hardware; it counts from the next start")
+    memory, cpus = default_hardware()
+    for target, defaults in ((new, True), (hardware, False)):
+        for name, kind, value, unit, text in (
+                ("--memory", number(4, 1024), memory, "GB", "memory"),
+                ("--cpus", number(2, 64), cpus, "N", "CPU cores"),
+                ("--resolution", resolution, [1920, 1080], "WxH", "picture size for \"selene play\""),
+                ("--hostmem", power_of_two, 16384, "MB", "how much GPU memory programs can have mapped at once")):
+            shown = "x".join(map(str, value)) if isinstance(value, list) else value
+            target.add_argument(name, type=kind, default=value if defaults else None, metavar=unit, help=text + (f" (default: {shown})" if defaults else ""))
+    command(start, "Start Windows")
+    command(stop, "Shut Windows down").add_argument("--force", action="store_true", help="cut the power; unsaved work is lost")
+    command(status, "Show how the VM is doing")
+    remote = command(connect, "Open the Windows desktop with Remote Desktop, sound and clipboard")
+    session = command(play, "Open Windows for games, with sound and your gamepad")
+    session.add_argument("--window", action="store_true", help="show the VM's own screen instead of Remote Desktop, with a captured mouse; for games that turn the view with the mouse")
+    session.add_argument("--gamepad", metavar="DEVICE", help="use this /dev/input/eventN, or \"none\" (default: the first gamepad found)")
+    session.add_argument("--yes", action="store_true", help="let --window restart a running Windows without asking")
+    for target in (remote, session):
+        target.add_argument("--full-screen", action="store_true", help="use the whole screen")
+        target.add_argument("freerdp", nargs="*", metavar="OPTION", help="extra options for FreeRDP, after --")
+    command(install_steam, "Download and install Steam in Windows; you sign in yourself")
+    layers = command(game, "Make a DirectX game use your GPU, by adding DXVK and vkd3d-proton to its folder")
+    layers.add_argument("path", help="the game's folder or program in Windows, like 'C:\\Games\\Some Game'")
+    layers.add_argument("--undo", action="store_true", help="put the folder back as it was")
+    layers.add_argument("--status", action="store_true", help="show what is installed")
+    command(update_drivers, "Install the drivers from the bundle again", bundle)
+    command(remove, "Delete the VM").add_argument("--yes", action="store_true", help="delete without asking")
+    options = parser.parse_args()
+    os.umask(0o077)
+    try:
+        options.function(Machine(options.dir), options)
+    except Problem as problem:
+        sys.exit(f"selene: {problem}")
+    except KeyboardInterrupt:
+        sys.exit("\nselene: Stopped. A setup continues when you run the same command again.")
+
+
+if __name__ == "__main__":
+    main()

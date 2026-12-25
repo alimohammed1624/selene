@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 16:10:28 +0530
+Subject: [PATCH 12/14] venus: Use a hardware queue per timeline on Windows
+
+Windows completes a hardware queue's commands in order. With one queue for
+the whole instance, a finished copy or compute job was reported only after
+the graphics work that was submitted before it.
+
+Also refuse a batch that does not fit the submission buffer instead of
+relying on an assertion that release builds leave out.
+---
+ src/virtio/vulkan/vn_renderer_virtgpu_win32.c | 49 +++++++++++++++----
+ 1 file changed, 40 insertions(+), 9 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+index eae8a1c..3e7793b 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu_win32.c
+@@ -58,10 +58,20 @@ struct virtgpu {
+ 
+    struct wddm_paging_queue paging;
+ 
++   /* One hardware queue per timeline, created when first used. Windows reports
++    * a queue's commands as done in order, so with a single one, a copy or a
++    * compute job would seem to take as long as the graphics work before it.
++    *
++    * Everything that carries no fence stays on queue 0. The host needs the
++    * ring's roundtrips in order, and they follow the submissions whose fences
++    * they protect because the lock is held for both.
++    */
+    mtx_t hwq_submit_lock;
+    struct wddm_exec_context_virtual ctx;
+-   struct wddm_hw_queue hw_queue;
+-   uint64_t hw_queue_progress_value;
++   struct {
++      struct wddm_hw_queue hw;
++      uint64_t progress_value;
++   } queues[VIRTIO_WDDM_TIMELINE_COUNT];
+ 
+    struct wddm_pci_address pci_bus_info;
+ 
+@@ -583,6 +593,7 @@ end:
+ static VkResult
+ virtgpu_submit_batch(struct virtgpu *gpu,
+                      struct wddm_hw_queue *hw_queue,
++                     uint64_t *progress_value,
+                      const struct vn_renderer_submit_batch *batch,
+                      bool syncobj_wait)
+ {
+@@ -609,7 +620,11 @@ virtgpu_submit_batch(struct virtgpu *gpu,
+       }
+    }
+ 
+-   assert(batch->cs_size <= MAX_COMMAND_SIZE);
++   if (batch->cs_size > MAX_COMMAND_SIZE) {
++      vn_log(gpu->instance, "batch of %zu bytes is too large", batch->cs_size);
++      ret = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto end;
++   }
+ 
+    /* dxgkrnl will ignore zero-sized submissions and break KMD assumptions */
+    if (batch->cs_size > 0) {
+@@ -630,7 +645,7 @@ virtgpu_submit_batch(struct virtgpu *gpu,
+       const size_t submit_priv_size =
+          sizeof(submit_priv.submit) + sizeof(submit_priv.hdr) + batch->cs_size;
+       status = wddm_submit_command_to_hw_queue(gpu->wddm, hw_queue,
+-         ++gpu->hw_queue_progress_value, 0, batch->cs_size,
++         ++*progress_value, 0, batch->cs_size,
+          &submit_priv, submit_priv_size, 0, NULL);
+       if (!NT_SUCCESS(status)) {
+          vn_log(gpu->instance, "failed to submit command: 0x%lx", status);
+@@ -664,8 +679,22 @@ virtgpu_submit(struct vn_renderer *renderer,
+    struct virtgpu *gpu = (struct virtgpu *)renderer;
+    VkResult ret = VK_SUCCESS;
+ 
++   if (batch->ring_idx >= ARRAY_SIZE(gpu->queues))
++      return VK_ERROR_DEVICE_LOST;
++
+    mtx_lock(&gpu->hwq_submit_lock);
+-   ret = virtgpu_submit_batch(gpu, &gpu->hw_queue, batch, false);
++   struct wddm_hw_queue *hw = &gpu->queues[batch->ring_idx].hw;
++   if (!hw->kmt) {
++      NTSTATUS status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx,
++                                             /* no timeout */ false, NULL, 0, hw);
++      if (!NT_SUCCESS(status)) {
++         vn_log(gpu->instance, "failed to create hw queue: 0x%lx", status);
++         ret = VK_ERROR_DEVICE_LOST;
++      }
++   }
++   if (ret == VK_SUCCESS)
++      ret = virtgpu_submit_batch(gpu, hw, &gpu->queues[batch->ring_idx].progress_value,
++                                 batch, false);
+    mtx_unlock(&gpu->hwq_submit_lock);
+ 
+    return ret;
+@@ -734,14 +763,14 @@ virtgpu_init_context(struct virtgpu *gpu)
+    }
+ 
+    status = wddm_create_hw_queue(gpu->wddm, &gpu->ctx, /* no timeout */ false,
+-      NULL, 0, &gpu->hw_queue);
++      NULL, 0, &gpu->queues[0].hw);
+    if (!NT_SUCCESS(status)) {
+       if (VN_DEBUG(INIT))
+          vn_log(gpu->instance, "failed to create hw queue: 0x%lx", status);
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (VN_DEBUG(INIT))
+-      vn_log(gpu->instance, "created hw queue: 0x%x", gpu->hw_queue.kmt);
++      vn_log(gpu->instance, "created hw queue: 0x%x", gpu->queues[0].hw.kmt);
+ 
+    status = wddm_create_paging_queue(gpu->wddm, &gpu->paging);
+    if (!NT_SUCCESS(status)) {
+@@ -940,8 +969,10 @@ virtgpu_destroy(struct vn_renderer *renderer,
+    mtx_destroy(&gpu->hwq_submit_lock);
+ 
+    if (gpu->wddm) {
+-      if (gpu->hw_queue.kmt || gpu->hw_queue.d3d)
+-         wddm_destroy_hw_queue(gpu->wddm, &gpu->hw_queue);
++      for (uint32_t i = 0; i < ARRAY_SIZE(gpu->queues); i++) {
++         if (gpu->queues[i].hw.kmt)
++            wddm_destroy_hw_queue(gpu->wddm, &gpu->queues[i].hw);
++      }
+       if (gpu->ctx.kmt || gpu->ctx.d3d)
+          wddm_destroy_context_virtual(gpu->wddm, &gpu->ctx);
+       if (gpu->paging.handle)

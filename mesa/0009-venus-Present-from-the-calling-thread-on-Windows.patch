@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Selene <selene@example.invalid>
+Date: Fri, 25 Dec 2026 15:41:43 +0530
+Subject: [PATCH 09/14] venus: Present from the calling thread on Windows
+
+The async present thread lets go of the queue while it waits for the image's
+fence. If the present also has a fence from the app (swapchain_maintenance1),
+common wsi submits a second time after that, while the app may be submitting
+to the same queue. Both use the queue's storage, so one of them signals the
+other's fence values. Windows refuses those and the device is lost. DXVK and
+vkd3d-proton hit this within their first frames.
+
+The software path has its own present thread from the next commit on, which
+leaves nothing here to wait for.
+---
+ src/virtio/vulkan/vn_wsi.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
+index c6871fd..b29f133 100644
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -1069,7 +1069,13 @@ vn_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
+    VK_FROM_HANDLE(vk_queue, queue_vk, _queue);
+    struct vn_device *dev = vn_device_from_vk(queue_vk->base.device);
+ 
+-   if (!dev->renderer->info.has_implicit_fencing &&
++   /* On Windows, common wsi waits for the image and shows it on a thread of its
++    * own, which never touches the queue. The async present thread does: it
++    * lets go of the queue while it waits for a fence, and then submits again
++    * if the present has a fence from the app. That races with the app's own
++    * submissions.
++    */
++   if (!DETECT_OS_WINDOWS && !dev->renderer->info.has_implicit_fencing &&
+        !VN_PERF(NO_ASYNC_PRESENT)) {
+       struct vn_queue *queue = vn_queue_from_handle(_queue);
+       return vn_wsi_present_async(dev, queue, pPresentInfo);

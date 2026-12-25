@@ -26,7 +26,11 @@ Run C:\selene\signtool.exe sign /q /fd SHA256 /sm /s My /n 'Selene Test Signing'
 $published = $null
 foreach ($line in (pnputil /enum-drivers)) {
     if ($line -match '(oem\d+\.inf)') { $published = $Matches[1] }
-    elseif ($line -match "\s$Name\.inf\s*$" -and $published) { Run pnputil /delete-driver $published /uninstall /force; $published = $null }
+    elseif ($line -match "\s$Name\.inf\s*$" -and $published) {
+        # Windows can count the device as in use for a moment after removing it.
+        for ($try = 1; ; ++$try) { try { Run pnputil /delete-driver $published /uninstall /force; break } catch { if ($try -eq 5) { throw }; Start-Sleep 2 } }
+        $published = $null
+    }
 }
 Run pnputil /add-driver "$pkg\$Name.inf" /install
 Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_1AF4&DEV_1050*' | ForEach-Object {

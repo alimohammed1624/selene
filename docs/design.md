@@ -68,6 +68,8 @@ Each gate must pass before work that depends on it.
 4. **Scheduling.** See below. Still open, and accepted for the Vulkan milestone.
 5. **Vulkan.** `vulkaninfo`, compute readback, then `vkcube`, with host GPU time
    attributed to the VM's render process. **Passed 2026-12-25** on AMD only.
+6. **Direct3D.** Direct3D 12 and 11 games reach play and render correctly, one
+   of them for 15 minutes. **Passed 2026-12-25** on AMD only.
 
 ## Known design problem: work that bypasses the scheduler
 
@@ -87,9 +89,9 @@ What gate 5 showed about it:
   done.
 - A lost queue does not stop the ring. After a timeout the host keeps running
   what is in shared memory until the program's context is destroyed.
-- Mesa uses one hardware queue for each Vulkan instance, and Windows completes
-  a queue in order. The host has a timeline for each Vulkan queue, so work that
-  waits for something submitted later on another queue can look like a hang.
+- Windows completes a hardware queue in order, so work that waits for something
+  submitted later on another Vulkan queue can look like a hang. Mesa used one
+  hardware queue for each Vulkan instance until gate 6.
 
 ## Kernel interface
 
@@ -100,13 +102,13 @@ has no licence notice, so it is neither copied nor consulted.
 ## Product goal: works out of the box from this repository
 
 One setup command takes a Windows ISO supplied by the user and produces a VM
-with Selene's drivers and remote access already working. Nothing below is
-built yet except the unattended install used by the test VM.
+with Selene's drivers and remote access already working. The first step is built,
+see [below](#setup-and-a-commercial-game-2026-12-25).
 
-1. **RDP first.** Built into Windows Pro, so it needs configuration only. It
+1. **RDP first. Done.** Built into Windows Pro, so it needs configuration only. It
    works without Selene; GPU rendering inside a session needs the WDDM driver.
-2. **Sunshine second, optional.** Needs a Selene display output and Direct3D 11
-   for capture. *Unproven: hardware video encoding inside the guest.* Compare
+2. **Sunshine second, optional.** It captures the VM today, but encodes on the
+   CPU. *Unproven: hardware video encoding inside the guest.* Compare
    software encoding in the guest with capturing and encoding on the host.
    Sunshine is a separate GPL-3.0 program: install it, do not merge its code.
 
@@ -357,18 +359,172 @@ host desktop, which uses the same GPU, is not in it.
 
 ### Known gaps
 
-- vkcube waits forever inside the Vulkan driver's window code after losing its
-  device. It can be killed, and nothing is left behind.
+- vkcube never ends after losing its device. The driver reports the loss, but
+  vkcube ignores it and asks for the next image again. It can be killed, and
+  nothing is left behind.
 - Disabling the adapter removes mappings that a program may still be using, so
   that program can crash.
-- Presentation copies each frame through GDI. FIFO does not wait for the
-  display, so vkcube ran at 3,100 to 5,900 frames per second.
+- Presentation copies each frame through GDI. FIFO did not wait for the display
+  until gate 6.
 - Line interrupts passed only a short test, with `GPU_OPTIONS=,vectors=0`. The
   full device restart worked in a test build that forced it between programs. It
   has not been seen after ResetFromTimeout or a call that gets no answer. Sleep
   is untested. Shared allocations are refused.
-- The aperture is 512 MB, set by `hostmem` in `run.sh`. It limits how much
-  memory programs can have mapped at once.
+- The aperture, set by `hostmem` in `run.sh`, limits how much memory programs
+  can have mapped at once.
+
+## Gate 6 status: Direct3D (passed)
+
+Direct3D programs run through DXVK 3.2.1 and vkd3d-proton 3.2 on the Vulkan
+driver. `scripts/vm/test-games.sh` reproduces the core of this section from the
+`ready` snapshot.
+
+### What vkd3d-proton and DXVK need, and what the guest offers
+
+Both projects publish their requirements as Vulkan profiles. Compared with
+`vulkaninfo` in the VM on stock virglrenderer 1.3:
+
+- **Nothing required is missing**, for Direct3D 11 up to feature level 12_1 and
+  for Direct3D 12 up to 12_2. Memory types, queues and limits are the host's own.
+- Programs see feature level 12_2, shader model 6.8, resource binding tier 3,
+  tiled resources tier 4, mesh shaders and ray tracing tier 1.1.
+
+These optional extensions are lost:
+
+| Extension | Lost in | Effect |
+|---|---|---|
+| `descriptor_buffer`, `descriptor_heap` | virglrenderer 1.3: its decoder does not know them | Every descriptor copy crosses to the host, see below |
+| `maintenance8`, `9`, `10`, `11`, `shader_module_identifier`, `memory_priority`, `pageable_device_local_memory`, `unified_image_layouts`, `device_generated_commands`, `external_memory_host`, `zero_initialize_device_memory`, `AMD_buffer_marker` | same | Slower paths, or less debugging information |
+| `memory_budget` | Mesa's Venus, which hides it unless `VN_DEBUG=mem_budget` | Programs see the heap size as their budget |
+| `external_memory_win32` | Our port: shared allocations are refused | No sharing between devices, for example video in some games |
+| `present_id`, `present_wait` | Mesa's Windows window code | Fixed by patch 0010 |
+
+Only a newer virglrenderer can bring back the first two rows. No game needed them so far.
+
+### Results on 2026-12-25
+
+Host: Radeon 8060S. VM: 8 virtual CPUs, 12 GB of memory, 2560x1440.
+
+| Program | Result |
+|---|---|
+| `d3d12.exe`, our small test | Vsync on: 63.6 frames per second. Off: 1,919. No wrong pixel |
+| `sm66.exe`, our test of what Unreal Engine 5 relies on | 64-bit atomics from mesh shaders and from async compute, bindless heaps, `ExecuteIndirect`, inline ray tracing: 21 million points and 4,096 rays compared with the CPU, none wrong |
+| `stress12.exe`, our imitation of a large game | 8 GiB of upload heaps mapped, 12 GiB of video memory, 2.9 GB/s read from disk into them, copied on one queue and checked on another: 56 GiB, no wrong word. 800 pipelines compiled in 2.2 s while drawing |
+| Godot's third-person shooter demo, Direct3D 12 | 15 minutes of play with keyboard and mouse at 1440p: 60.8 frames per second on average, with vsync. No crash, no visible corruption. Memory did not grow: 502 MB in the game, 2.4 GiB of GPU memory, 129 MiB in the host's render process after the first 4 minutes |
+| Bomber, Unreal Engine 5.8, Direct3D 12 | Menus and the start of a match at 1440p, with async compute |
+| The same game, Direct3D 11 | Menu at about 91 frames per second at 1440p |
+| AFTERFALL, Unity 6, Direct3D 11 | Play in its world at 64 frames per second with vsync at 1920x1080, with the GPU about 60% busy |
+
+The pictures were checked by eye, not against reference images. The shooter's 1% low was 17 frames per second over the whole run. That includes
+compiling on the host at the same time, and screenshots, for which QEMU stops the
+VM for a third of a second. In minutes without compiling it was about 30. The GPU
+is 80 to 97% busy in this scene, so it is the limit.
+
+Under Driver Verifier's standard settings the test programs, both games of
+`test-games.sh` and `test-recovery.sh` passed without a crash dump. With empty
+shader caches the shooter froze for up to 6 s while loading and once shortly after.
+
+After killing the shooter or the Unreal Engine game while drawing, all driver counts
+returned to their starting values, and the next start worked.
+
+### What was wrong
+
+- **Every Direct3D program lost its device within a few frames.** Venus presents
+  on a thread that lets go of the queue while it waits, then submits again if
+  the present has a fence. The program could be submitting at that moment, and
+  the two overwrote each other's fence values, which Windows refused. vkcube
+  uses no such fence. Fixed by patches 0009 and 0010.
+- **Presentation ignored the display.** A thread now waits for the GPU and
+  copies at most one frame per desktop refresh. Vsync holds the desktop's 64 Hz.
+  Without vsync a program runs as fast as it can and the desktop shows the
+  newest frame. At 1440p one frame costs 1 ms of CPU time. Letting GDI convert
+  RGBA took 41 ms, so the driver does that itself.
+- **Descriptor copies went to the host one by one**, each through one lock.
+  Eight threads recording 3,200 draws with four copies each reached 85 frames
+  per second with six guest CPUs busy. In batches they reach 314.
+- **One hardware queue served all Vulkan queues.** Windows completes a queue in
+  order, so finished copies and compute work were reported late. Each Vulkan
+  queue now has its own. Commands that carry the ring's sequence numbers stay on
+  one queue, because the host waits forever if they arrive out of order. For the
+  same reason the driver accepts 1,024 commands per queue instead of 64: an
+  Unreal Engine game had 52 in flight.
+- **Pipelines compiled on the ring that carries all drawing.** They now compile
+  on the calling thread's own ring. This does not shorten loading, but the
+  longest freeze during a first load fell from 4.1 to 2.0 s (one run each).
+- **vkd3d-proton 3.2 hangs** once upload heaps exceed a sixteenth of video
+  memory, 5 GiB here. That is a bug of its own, see `d3d/README.md`.
+
+### Limits checked for large games
+
+- **Aperture:** 512 MB cannot hold what large games keep mapped. `hostmem` is now
+  16 GiB, and 8 GiB of it were mapped at once in the stress test. It is address
+  space, not memory. One process may map three quarters of it.
+- **A signal given 5 s after the work that waits for it** does not look like a
+  hang. vkd3d-proton holds such work back. A native Vulkan program that submits
+  it at once would still run into Windows' timeout after 2 s.
+- **Commands are decoded by one host thread for each program.** It handles about
+  2 million draws or 4 million descriptor copies a second. This is the ceiling
+  for games that are limited by the CPU.
+
+### Lessons
+
+- `Sleep(1)` in Windows takes up to 16 ms, so Mesa's `os_time_sleep` is not good
+  for anything shorter. Use a high-resolution waitable timer.
+- To see what a hung program waits for, compare the rings' head and tail (QEMU's
+  `xp` reads them through the PCI window) before suspecting the driver.
+- Virglrenderer's error messages go to `$SELENE_VM/qemu.log`.
+- Loading the shooter demo sometimes stops: 2 of 30 times with Godot 4.7.2, about one in
+  six with 4.8. Threads of Godot's resource loader wait for each other, with no
+  driver code on their stacks. With 4.7.2 the loading screen goes on at 64
+  frames per second meanwhile. Godot has open reports of such deadlocks, one from
+  Linux without a VM
+  ([126500](https://github.com/godotengine/godot/issues/126500)). On our host
+  57 loads without a VM did not stop. `test-games.sh` uses 4.7.2, says so when
+  it happens and starts the game again.
+- Do not trust Windows' CPU time for a program that waits for the display. It is
+  counted in ticks of 15.625 ms, and the desktop refreshes at the same 64 Hz.
+  vkcube was charged between 0 and 66% of a CPU while it really used 7 to 10%.
+  `QueryProcessCycleTime` gives the real figure.
+- Windows can take a minute to check a program that it has not seen before. Do
+  not take that for a hang of the driver.
+
+## Setup and a commercial game, 2026-12-25
+
+`setup/selene` does the product goal's first step: one command, a finished VM
+with Remote Desktop. `setup/README.md` describes it. What we learned:
+
+- **A black Remote Desktop session.** Windows chose Selene to draw the session.
+  Selene has no Direct3D driver, so the compositor crashed again and again. The
+  policy `bEnumerateHWBeforeSW=0` keeps the session on the CPU.
+- **Remote Desktop was the fastest way to see games.** The setup guide has the
+  measurements. It sends mouse positions, not movement, so `play --window` exists.
+- **Sunshine** already captures this VM and encodes on the CPU at 30 frames per
+  second. A display output is not what it lacks. It needs a video encoder.
+- **The PC and the user must not have the same name.** Windows then does not make
+  that user an administrator, and SSH with the administrators' key fails.
+- **Windows' own OpenSSH component** took 10 to 18 minutes to install. Microsoft's
+  signed installer takes under a minute.
+
+### Black Myth: Wukong Benchmark Tool
+
+Steam app 3132990, version 1.0.3.14649, Unreal Engine 5 with Denuvo. Denuvo ran
+in the VM without any change to it. Nothing was done to hide the VM.
+
+| 1920x1080, High, FSR 100 with frame generation, about 120 W | Average | Low 5% | Minimum |
+|---|---|---|---|
+| Linux, through Proton | 81 | 70 | 45 |
+| VM, on its own screen, nothing else recorded | 72 | 65 | 12 |
+| VM, in a `selene play` session, while a video was encoded on the host | 64 | 45 | 35 |
+
+- One run each. The `play` session delivered 639 different pictures in 12 s, with
+  a median gap of 17 ms and 34 ms at the 99th percentile. Sound arrived too.
+- At the Cinematic preset and about 55 W the GPU was 100% busy and the game used
+  2.5 virtual CPUs, so power was the limit. **On this chip the CPU and the GPU share one
+  power budget. Compare scores only at the same limit, with other VMs off.**
+- QEMU stops the VM for each screenshot, which shows up as a dip in the chart.
+- **Open:** two short freezes in the clean run; a white background behind the
+  results chart, which an embedded browser draws; and a display resolution of
+  "0" in the results.
 
 ## Building Windows drivers with lld: lessons
 
