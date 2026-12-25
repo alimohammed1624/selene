@@ -9,6 +9,7 @@ GPU to the VM.
 |---|---|
 | Venus on a stock QEMU 11.2 / virglrenderer 1.3 host | Works with a Linux guest on an AMD Radeon 8060S |
 | Building a Windows kernel driver from Linux | Compiles and links; not yet loaded in Windows |
+| virtio queue and virtio-gpu wire format | Unit-tested on Linux; not yet used by a driver |
 | Windows display driver | Not started |
 | Vulkan, DirectX and desktop acceleration in Windows | Not started |
 
@@ -27,7 +28,8 @@ Needs clang, lld, llvm and the Microsoft WDK/SDK NuGet packages
 (10.0.28000.3231) unpacked in `.toolchain/kit/<package name>`. Microsoft's
 licence terms apply to those packages; they are not redistributed here.
 
-    scripts/build-smoke.sh
+    scripts/build-smoke.sh   # Windows kernel driver build check
+    scripts/test-unit.sh     # Linux-side unit tests
 
 ## Test VM
 
