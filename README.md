@@ -43,6 +43,7 @@ GPU your Linux desktop is using.
 | Building Windows drivers on Linux | ✅ They load in Windows 11 25H2 |
 | Shared memory between Windows and the host | ✅ 12,000 checked round trips, using a separate test driver |
 | Windows display driver | 🚧 Accepted as a WDDM 2.9 adapter with no display outputs; can't run GPU work |
+| Vulkan driver for Windows | 🚧 Mesa Venus builds, and loads under wine; not run in Windows yet |
 | Vulkan in Windows | 🚧 Next milestone: a spinning cube drawn by the host GPU |
 | DirectX, games and the Windows desktop | Planned |
 | One-command setup with remote access | Planned |
@@ -74,6 +75,8 @@ DirectX is planned on top of the same path, using
 | --- | --- |
 | `src/kmd` | The Windows display driver |
 | `src/probe` | The test driver that checks shared memory, and its test program |
+| `include` | The interface shared by the display driver and the Vulkan driver |
+| `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
 | `src/common` | virtio-gpu code and the small runtime both drivers use |
 | `scripts` | Builds and Linux-side tests |
 | `scripts/vm` | Creates, runs and tests the Windows VM |
@@ -82,7 +85,7 @@ DirectX is planned on top of the same path, using
 ## Build
 
 You need x86_64 Linux with clang, lld, llvm, curl and 7-Zip. Everything else
-goes into `.toolchain`, which Git ignores.
+goes into `.toolchain` and `build`, which Git ignores.
 
 ```sh
 git clone https://github.com/alimohammed1624/selene && cd selene
@@ -113,6 +116,7 @@ curl -fL https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-
 | Command | What it does |
 | --- | --- |
 | `scripts/build-kmd.sh` | Builds the display driver and its tools |
+| `scripts/build-mesa.sh` | Downloads, patches and builds the Vulkan driver (also needs git, meson, ninja and Python with mako) |
 | `scripts/build-probe.sh` | Builds the shared-memory test driver and its test program |
 | `scripts/build-smoke.sh` | Builds a tiny driver, to check the toolchain |
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
