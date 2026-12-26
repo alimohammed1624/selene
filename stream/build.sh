@@ -45,6 +45,6 @@ case ${1:-build} in
     file=$root/build/release/selene-stream-$tag-x86_64; install -Dm755 "$built" "$file"; "$file" --licenses > "$file-licenses.txt"
     printf '{\n  "url": "https://github.com/alimohammed1624/selene/releases/download/%s/%s",\n  "size": %s,\n  "sha256": "%s"\n}\n' \
       "$tag" "${file##*/}" "$(stat -c %s "$file")" "$(sha256sum "$file" | cut -d' ' -f1)" > "$root/setup/stream-release.json"
-    echo "Upload $file and $file-licenses.txt to the release $tag, then commit setup/stream-release.json";;
+    echo "Built $file. setup/release.sh publishes it";;
   *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2;;
 esac

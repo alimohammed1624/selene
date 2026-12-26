@@ -302,3 +302,24 @@ VM takes now.
   Setup does nothing to hide either.
 - **If your drive fills up, Windows pauses.** Free some space and run
   `selene start`.
+
+## Publish a release
+
+This is for the maintainer. The drivers, the client and the program for Moonlight are
+published together under one tag. You need everything to [build](../README.md#build)
+them, and GitHub's `gh`, signed in. First set the new version in `DriverVer` of both drivers
+and in `client/Cargo.toml`, test, and commit. Then:
+
+```sh
+setup/release.sh build v0.3.0     # builds all three and commits their checksums
+setup/release.sh upload v0.3.0    # a draft on GitHub that only you can see
+setup/release.sh publish v0.3.0   # the tag, the files, then main
+```
+
+`publish` ends with a check that you can repeat with `setup/release.sh check v0.3.0`: it
+makes a new clone from GitHub and downloads all three. If a step fails, run it again.
+
+- **Don't push `main` or the tag yourself.** The files must be public before `main` names them,
+  or `selene` finds nothing to download. Without the new tag, GitHub would put it on the old code.
+- **Never change a published file.** Older copies of this repository accept only the old one.
+  Make a release with a new number instead.

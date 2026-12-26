@@ -17,9 +17,9 @@ setup/test-cli.sh        # also tests setup/moonlight.py, without a VM
 ```
 
 `setup/selene` downloads the published program for people who didn't build it, and
-accepts only the checksum in `setup/stream-release.json`. To publish a new one, run
-`stream/build.sh release v0.3.0` (this also needs Perl), commit that file and upload the
-program and its licences to the GitHub release with that name.
+accepts only the checksum in `setup/stream-release.json`. A new one is
+[published together with the drivers and the client](../setup/README.md#publish-a-release).
+Building it for that also needs Perl.
 
 The program runs on x86_64 systems with glibc 2.39, FreeRDP 3.15 and GStreamer 1.24 or
 newer. It starts on Ubuntu 24.04, Debian 13, Fedora 45 and Arch Linux, and was used on Arch
