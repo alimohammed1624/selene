@@ -249,7 +249,9 @@ fn menu(app: &App, pinned: bool) -> gio::Menu {
         section.append_item(&item);
     };
     add(&first, "Open", "win.open");
-    if !app.is_game() {
+    if app.is_game() {
+        add(&first, "Play in Moonlight", "win.open-in-moonlight");
+    } else {
         add(&first, "Open on the Windows Desktop", "win.play");
     }
     add(&first, if pinned { "Unpin" } else { "Pin" }, "win.pin");

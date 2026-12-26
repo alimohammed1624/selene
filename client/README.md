@@ -47,11 +47,11 @@ Windows never shows programs of a desktop session as single windows (RemoteApp).
 It makes a second session for the same user. Windows Pro shows one session at a
 time, and nothing here gets around that:
 
-- `play` and `connect` show the desktop session.
+- `play`, `connect` and `stream` show the desktop session.
 - `open` shows ordinary programs in the other one. One FreeRDP process shows all
   of their windows, and `selene hold` starts it again if it crashes.
 - When one is shown, the other is disconnected. Its programs keep running. When
-  `play` or `connect` closes, the single windows come back.
+  `play`, `connect` or `stream` closes, the single windows come back.
 
 ### Lessons
 

@@ -54,6 +54,7 @@ struct State {
     start: gtk::Button,
     stop: gtk::Button,
     desktop: gtk::Button,
+    moonlight: gtk::Button,
     windows: gtk::Button,
 }
 
@@ -74,6 +75,7 @@ impl State {
             start: row("Start", "win.start"),
             stop: row("Shut Down", "win.stop"),
             desktop: row("Open the Windows Desktop", "win.desktop"),
+            moonlight: row("Play in Moonlight", "win.moonlight"),
             windows: row("Show Open Programs", "win.windows"),
             button: gtk::MenuButton::builder().child(&content).build(),
             moon,
@@ -94,7 +96,7 @@ impl State {
         text.append(&state.about);
         list.append(&text);
         let popover = gtk::Popover::builder().child(&list).build();
-        for button in [&state.start, &state.desktop, &state.windows, &state.stop] {
+        for button in [&state.start, &state.desktop, &state.moonlight, &state.windows, &state.stop] {
             button.connect_clicked(glib::clone!(
                 #[weak]
                 popover,
@@ -122,6 +124,7 @@ impl State {
         let shown = match vm.session.as_deref() {
             Some("windows") => "\nPrograms open in their own windows.",
             Some("desktop" | "play") => "\nThe Windows desktop is open.",
+            Some("stream") => "\nWindows is open in Moonlight.",
             _ => "",
         };
         self.about.set_label(&format!("{} GB memory, {} CPUs, {:.0} GB of disk used{shown}", vm.memory, vm.cpus, vm.disk_used as f64 / 1e9));
@@ -130,6 +133,7 @@ impl State {
         self.stop.set_visible(on || vm.power == "starting" || vm.power == "paused");
         self.windows.set_visible(on && vm.session.as_deref() != Some("windows"));
         self.desktop.set_visible(vm.power != "stopping");
+        self.moonlight.set_visible(vm.power != "stopping" && vm.session.as_deref() != Some("stream"));
     }
 }
 
@@ -141,7 +145,7 @@ pub fn open(app: &adw::Application) {
             weak,
             move |id| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.open_app(id);
+                    ui.open_app(id, &[]);
                 }
             }
         ));
@@ -250,6 +254,7 @@ impl Ui {
         plain("start", |ui| ui.command("Starting Windows", "Windows didn't start", &["start"]));
         plain("stop", Ui::stop);
         plain("desktop", |ui| ui.command("Opening the Windows desktop", "The desktop didn't open", &["connect"]));
+        plain("moonlight", |ui| ui.command("Opening Windows in Moonlight", "Moonlight didn't open", &["stream"]));
         plain("windows", |ui| ui.command("Showing open programs", "The programs can't be shown", &["windows"]));
         plain("refresh", |ui| ui.refresh_apps(true));
         plain("add", Ui::ask_for_program);
@@ -285,7 +290,8 @@ impl Ui {
             ));
             self.window.add_action(&action);
         };
-        with_app("open", |ui, id| ui.open_app(id));
+        with_app("open", |ui, id| ui.open_app(id, &[]));
+        with_app("open-in-moonlight", |ui, id| ui.open_app(id, &["--moonlight"]));
         with_app("play", |ui, id| ui.open_with(id, &["--play"]));
         with_app("pin", |ui, id| {
             ui.store.change(&ui.dir(), |memory| memory.toggle_pin(id));
@@ -435,13 +441,14 @@ impl Ui {
         });
     }
 
-    fn open_app(self: &Rc<Self>, id: &str) {
+    fn open_app(self: &Rc<Self>, id: &str, options: &'static [&'static str]) {
         let Some(app) = self.app(id) else { return };
         if !app.is_game() || app.prepared == Some(true) {
-            return self.open_with(id, &[]);
+            return self.open_with(id, options);
         }
+        let as_is = [options, &["--as-is"]].concat();
         if self.store.get(&self.dir()).as_is.contains(&app.id) {
-            return self.open_with(id, &["--as-is"]);
+            return self.open_with(id, &as_is);
         }
         let dialog = adw::AlertDialog::new(
             Some(&format!("Prepare {} for your GPU?", app.name)),
@@ -456,10 +463,10 @@ impl Ui {
         let ui = self.clone();
         glib::spawn_future_local(async move {
             match dialog.choose_future(Some(&ui.window)).await.as_str() {
-                "prepare" => ui.open_with(&app.id, &[]),
+                "prepare" => ui.open_with(&app.id, options),
                 "as-is" => {
                     ui.store.change(&ui.dir(), |memory| memory.as_is.push(app.id.clone()));
-                    ui.open_with(&app.id, &["--as-is"]);
+                    ui.open_with(&app.id, &as_is);
                 }
                 _ => (),
             }
@@ -489,7 +496,7 @@ impl Ui {
                     ui.load_apps();
                     if answer["window"].is_null() && !app.is_game() {
                         ui.toast(&format!("{} has not shown a window yet", app.name));
-                    } else if matches!(answer["where"].as_str(), Some("desktop" | "play")) && !app.is_game() {
+                    } else if matches!(answer["where"].as_str(), Some("desktop" | "play" | "stream")) && !app.is_game() {
                         ui.toast(&format!("{} is open on the Windows desktop", app.name));
                     }
                 }
@@ -696,7 +703,7 @@ impl Ui {
             // Their questions may be on a screen that isn't shown right now.
             let on_desktop = failure.place == "desktop";
             let session = ui.vm.borrow().session.clone();
-            if open && on_desktop != matches!(session.as_deref(), Some("desktop" | "play")) || open && session.is_none() {
+            if open && on_desktop != matches!(session.as_deref(), Some("desktop" | "play" | "stream")) || open && session.is_none() {
                 dialog.add_response("show", "Show Them");
             }
             dialog.add_response("force", "Cut the Power");
