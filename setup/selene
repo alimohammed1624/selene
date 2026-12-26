@@ -281,6 +281,14 @@ class Machine:
             os.kill(pid, signal.SIGKILL)
             self.wait_stopped(10)
 
+    def sync(self):
+        """Write the VM's disks to the drive. os.sync() would also wait for what
+        every other program writes to any drive, which can take many minutes."""
+        for path in (self.path("disk.qcow2"), self.path("vars.fd"), self.config.get("games_disk")):
+            if path:
+                with open(path, "rb") as file:
+                    os.fsync(file.fileno())
+
     def wait_stopped(self, seconds):
         end = time.monotonic() + seconds
         while self.pid():
@@ -796,7 +804,7 @@ def install_windows(machine):
             machine.cut_power()
             raise Problem(f"The installation stopped making progress. {picture}. Run the same command again to start over.")
         time.sleep(1)
-    os.sync()                   # the installation did not wait for the drive
+    machine.sync()              # the installation did not wait for the drive
     machine.save(stage="windows")
     # The disc holds the password and is no longer needed.
     machine.qmp(("eject", {"device": "answers", "force": True}), ("eject", {"device": "windows", "force": True}))
@@ -829,7 +837,7 @@ def install_drivers(machine, bundle):
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
     say("Restarting Windows")
     machine.shut_down()
-    os.sync()
+    machine.sync()
     machine.boot()
     machine.wait_reachable()
     say("Checking the GPU and Remote Desktop")
