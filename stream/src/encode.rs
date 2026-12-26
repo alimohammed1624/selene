@@ -105,7 +105,7 @@ fn pipeline(video: &Video) -> Result<gst::Pipeline> {
     };
     let memory = if on_gpu { "(memory:VAMemory)" } else { "" };
     let line = format!(
-        "appsrc name=in is-live=true format=time max-buffers=2 caps=video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1 \
+        "appsrc name=in is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1 \
          ! {convert} ! video/x-raw{memory},format=NV12,width={width},height={height},colorimetry={colors} \
          ! {encoder} name=encoder ! {parser} config-interval=-1 ! {format},stream-format=byte-stream,alignment=au \
          ! appsink name=out sync=false max-buffers=8"
@@ -185,6 +185,12 @@ fn feed(
             && let gst::MessageView::Error(error) = message.view()
         {
             anyhow::bail!("the encoder failed: {}", error.error());
+        }
+        // A picture that lines up behind another one only gets old. So while the encoder can't follow, wait,
+        // and then take the newest. GStreamer could wait in push_buffer, but forever if the encoder fails meanwhile.
+        if source.current_level_bytes() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
         }
         let mut buffer = pool.acquire_buffer(None)?;
         let writable = buffer.get_mut().context("a buffer in use")?;
