@@ -79,11 +79,20 @@ selene
   with sound and a shared clipboard. Selene starts Windows when it is off.
 - **Games open for playing**, with your GPU and gamepad. Selene finds your Steam
   games and prepares DirectX ones after telling you.
+- **Or play in [Moonlight](https://moonlight-stream.org).** One button, or `selene stream`,
+  opens Windows in the Moonlight app on the same computer, already paired. See
+  [the setup guide](setup/README.md#play-in-moonlight).
 - **It can also set up Windows for you**, instead of the `create` command above.
 
 <p align="center">
   <img src="client/assets/windows-apps.png" width="800" alt="Notepad, Calculator and File Explorer from Windows in their own windows beside each other on a Linux desktop">
 </p>
+
+<p align="center">
+  <img src="docs/assets/moonlight.webp" width="800" alt="Moonlight's window, titled Windows (Selene), with a robot in a large orange-lit space station">
+</p>
+
+<p align="center"><sub>A DirectX 12 game from the VM in the Moonlight app. <a href="https://github.com/godotengine/tps-demo">Third Person Shooter Demo</a> by Juan Linietsky, Fernando Miguel Calabró and contributors, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</sub></p>
 
 > [!WARNING]
 > The VM allows test-signed drivers and runs without Secure Boot. Don't run
@@ -105,6 +114,7 @@ selene
 | A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
 | A window for opening programs | ✅ Windows programs in their own windows on KDE Plasma's window manager, and Steam games. See [what was tested](setup/README.md#known-limits) |
 | One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
+| Playing in the Moonlight app | ✅ On the same computer only, with sound, mouse and up to four gamepads. [How it compares](setup/README.md#play-in-moonlight) |
 | 32-bit games, DirectX 9 | Untested |
 | The Windows desktop | Planned |
 
@@ -188,6 +198,7 @@ Windows, puts them there and can undo it. No Windows file is changed.
 | `src/common` | The small C runtime both drivers use |
 | `setup` | [One-command setup](setup/README.md) of a Windows VM for everyday use |
 | `client` | [The Selene window](client/README.md), in Rust with GTK 4 |
+| `stream` | [The program](stream/README.md) that shows Windows in Moonlight, in Rust |
 | `scripts` | Builds and Linux-side tests |
 | `scripts/vm` | Creates, runs and tests the Windows VM |
 | `tools` | Small Windows programs for checking the driver, in Rust |
@@ -257,6 +268,7 @@ unset RUSTUP_HOME CARGO_HOME
 | `scripts/test-unit.sh` | Runs the Linux-side unit tests |
 | `scripts/clippy.sh` | Lints the Rust code |
 | `client/build.sh` | Builds the Selene window (needs GTK 4 and libadwaita, but not the Windows kit) |
+| `stream/build.sh` | Builds the program for Moonlight (needs FreeRDP, GStreamer and Opus, but not the Windows kit) |
 | `setup/bundle.sh` | Collects the finished builds, so that `setup/selene` installs them instead of the download |
 
 ## Test VM
@@ -322,7 +334,7 @@ Set `KEEP=1` to reuse the running VM instead.
 
 1. **The desktop:** a display output and accelerated Windows.
 2. **More hardware and games:** NVIDIA and Intel GPUs, 32-bit games, and other Linux distributions.
-3. **[Sunshine](https://github.com/LizardByte/Sunshine) streaming** as an option, once the VM has a video encoder for it.
+3. **Moonlight on other devices**, after a security review. Today only the computer that runs the VM can connect.
 
 The [design notes](docs/design.md) cover the tests each step must pass.
 
