@@ -41,7 +41,8 @@ TEXTS = {1: "Selene", 2: "Controller", 3: "1"}      # the last is the serial num
 BUTTONS = {0x130: 12, 0x131: 13, 0x133: 14, 0x134: 15, 0x136: 8, 0x137: 9, 0x13A: 5, 0x13B: 4, 0x13C: 10, 0x13D: 6, 0x13E: 7,
            0x220: 0, 0x221: 1, 0x222: 2, 0x223: 3}
 BY_POSITION = {0x054C, 0x057E}              # Sony and Nintendo: 0x133 is the top button, not the left one
-EV_KEY, EV_ABS, EV_FF = 1, 3, 21
+EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 21
+SYN_DROPPED = 3
 INTERVAL = 0.004                            # Windows takes one report in this time, as CONFIGURATION_DESCRIPTOR says
 
 
@@ -81,18 +82,32 @@ class Pad:
         pedals = axes >> 9 & 3 == 3
         self.sticks = {0: 0, 1: 1, **({2: 2, 5: 3} if pedals else {3: 2, 4: 3})}
         self.triggers = {10: 0, 9: 1} if pedals else {2: 0, 5: 1}
+        self.axes = [axis for axis in (*self.sticks, *self.triggers, 16, 17) if axes >> axis & 1]
         self.range = {}
-        self.pressed, self.stick, self.trigger = 0, [0] * 4, [0] * 2
-        for axis in (*self.sticks, *self.triggers, 16, 17):
-            if axes >> axis & 1:
-                value, low, high = struct.unpack("3i12x", fcntl.ioctl(self.file, ioctl_read(0x40 + axis, 24), bytes(24)))
-                self.range[axis] = low, max(high, low + 1)
-                self.move(axis, value)
+        self.look()
         self.effect = -1
         try:
             fcntl.ioctl(self.file, 1 << 30 | 4 << 16 | ord("E") << 8 | 0x90, 1)     # keep its events from other programs
         except OSError:
             pass
+
+    def look(self):
+        """Read the state of all buttons and axes."""
+        self.pressed, self.stick, self.trigger = 0, [0] * 4, [0] * 2
+        keys = bytearray(96)
+        fcntl.ioctl(self.file, ioctl_read(0x18, len(keys)), keys)
+        for code in self.buttons:
+            if keys[code >> 3] >> (code & 7) & 1:
+                self.press(code, 1)
+        for axis in self.axes:
+            value, low, high = struct.unpack("3i12x", fcntl.ioctl(self.file, ioctl_read(0x40 + axis, 24), bytes(24)))
+            self.range[axis] = low, max(high, low + 1)
+            self.move(axis, value)
+
+    def press(self, code, value):
+        if code in self.buttons:
+            bit = 1 << self.buttons[code]
+            self.pressed = self.pressed | bit if value else self.pressed & ~bit
 
     def move(self, axis, value):
         if axis in (16, 17):
@@ -109,14 +124,17 @@ class Pad:
 
     def read(self):
         """Take waiting events. Returns whether anything changed."""
-        before = self.report()
+        before, dropped = self.report(), False
         data = os.read(self.file, 24 * 64)
         for _, _, kind, code, value in struct.iter_unpack("llHHi", data):
-            if kind == EV_KEY and code in self.buttons:
-                bit = 1 << self.buttons[code]
-                self.pressed = self.pressed | bit if value else self.pressed & ~bit
+            if kind == EV_KEY:
+                self.press(code, value)
             elif kind == EV_ABS:
                 self.move(code, value)
+            elif kind == EV_SYN and code == SYN_DROPPED:
+                dropped = True
+        if dropped:                                 # Linux threw events away, because this program was too slow
+            self.look()
         return self.report() != before
 
     def report(self):
