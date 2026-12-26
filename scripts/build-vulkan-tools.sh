@@ -31,6 +31,7 @@ set(CMAKE_SHARED_LINKER_FLAGS_INIT -static)
 EOF
 configure() { # name build-directory options
   cmake -S "$dir/src/$1" -B "$dir/$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$dir/toolchain.cmake" \
+    -DCMAKE_CXX_FLAGS="-ffile-prefix-map=$dir/src/=" \
     -DCMAKE_INSTALL_PREFIX="$dir/install" -DCMAKE_PREFIX_PATH="$dir/install" "${@:3}" > "$dir/$2.log"
 }
 configure Vulkan-Headers headers; cmake --install "$dir/headers" > /dev/null
