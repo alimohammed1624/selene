@@ -44,7 +44,7 @@ TRIGGER_KEYS = {0x138: 0, 0x139: 1}         # of gamepads whose triggers are onl
 BY_POSITION = {0x054C, 0x057E}              # Sony and Nintendo: 0x133 is the top button, not the left one
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 21
 SYN_DROPPED = 3
-INTERVAL = 0.004                            # Windows takes one report in this time, as CONFIGURATION_DESCRIPTOR says
+INTERVAL = 0.005                            # Windows takes a report every 4 ms. Sending fewer lets it catch up if it was held up
 
 
 def ioctl_read(number, size):
