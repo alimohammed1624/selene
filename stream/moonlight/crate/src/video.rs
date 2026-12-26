@@ -387,12 +387,12 @@ impl Block {
         let for_least = if percent == 0 { 0 } else { (least_parity * 100).div_ceil(data) };
         let that_fits = (MAX_BLOCK - data) * 100 / data;
         let percent = percent.max(for_least).min(that_fits).min(u8::MAX.into());
-        Self { data, parity: parity_for(data, percent), percent }
+        Self { data, parity: repair_packets(data, percent), percent }
     }
 }
 
 /// The client uses the same rounding to find out how many parity packets there are.
-fn parity_for(data: usize, percent: usize) -> usize {
+fn repair_packets(data: usize, percent: usize) -> usize {
     (data * percent).div_ceil(100)
 }
 
@@ -589,7 +589,7 @@ mod tests {
             let (block, data, percent) = (usize::from(packet[27] >> 4 & 3), numbers >> 22, numbers >> 4 & 0xFF);
             assert_eq!(numbers >> 12 & 0x3FF, blocks[block].len());
             last_block = usize::from(packet[27] >> 6);
-            counts[block] = (data, parity_for(data, percent));
+            counts[block] = (data, repair_packets(data, percent));
             blocks[block].push((!lost(n)).then_some(packet));
         }
         let mut content = Vec::new();
@@ -654,7 +654,8 @@ mod tests {
     fn frames_use_as_few_blocks_as_the_limits_allow() {
         for percent in 0..=100 {
             // What fits into one block, found by trying.
-            let fullest = (1..=MAX_BLOCK).filter(|data| data + parity_for(*data, percent) <= MAX_BLOCK).max().unwrap();
+            let fullest =
+                (1..=MAX_BLOCK).filter(|data| data + repair_packets(*data, percent) <= MAX_BLOCK).max().unwrap();
             for packets in 1..=MAX_BLOCKS * MAX_BLOCK + 1 {
                 let Some(blocks) = share_out(packets, percent, 2) else {
                     assert!(packets > MAX_BLOCKS * fullest);
@@ -665,9 +666,9 @@ mod tests {
                 let sizes = blocks.iter().map(|block| block.data);
                 assert!(sizes.clone().max().unwrap() - sizes.min().unwrap() <= 1);
                 for Block { data, parity, percent: told } in blocks {
-                    assert!(data + parity <= MAX_BLOCK && told <= 255 && parity == parity_for(data, told));
+                    assert!(data + parity <= MAX_BLOCK && told <= 255 && parity == repair_packets(data, told));
                     // All the parity that was asked for, unless the block is full.
-                    assert!(parity >= parity_for(data, percent).min(MAX_BLOCK - data));
+                    assert!(parity >= repair_packets(data, percent).min(MAX_BLOCK - data));
                     assert!(percent == 0 || parity >= 2 || data > MAX_BLOCK - 2);
                 }
             }

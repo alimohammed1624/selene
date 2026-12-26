@@ -270,7 +270,8 @@ fn answer(
 }
 
 /// The start of an H.265 parameter set in Base64: the start code 00 00 00 01, and 40 01, which begins
-/// a video parameter set. Moonlight takes H.265 only if the description shows such a stream.
+/// a video parameter set. Moonlight takes H.265 only if the description has the attribute with a value
+/// that begins like this one.
 const HEVC_SET: &str = "AAAAAUABDAE=";
 
 fn description(name: &str, protection: Protection, hevc: bool) -> String {
