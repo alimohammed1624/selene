@@ -318,9 +318,12 @@ def escape(path):
 def create_memory(size):
     """A file in memory for the VM. QEMU can make one itself, but maps it where
     Linux can't use huge pages, which makes new memory several times slower."""
-    memory = os.memfd_create(MEMORY_NAME, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    # Some builds of Python, like uv's, have neither os.memfd_create nor the names of these numbers.
+    memory = ctypes.CDLL(None, use_errno=True).memfd_create(MEMORY_NAME.encode(), 1 | 2)     # MFD_CLOEXEC, MFD_ALLOW_SEALING
+    if memory < 0:
+        raise OSError(ctypes.get_errno(), "Linux didn't give the VM its memory")
     os.ftruncate(memory, size)
-    fcntl.fcntl(memory, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)     # the GPU's drivers rely on its size
+    fcntl.fcntl(memory, 1033, 2 | 4)        # F_ADD_SEALS, F_SEAL_SHRINK, F_SEAL_GROW: the GPU's drivers rely on its size
     return memory
 
 

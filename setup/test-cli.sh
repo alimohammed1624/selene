@@ -48,6 +48,20 @@ says stdout '{"event": "check", "codecs": ["h264"], "missing": ["videoparsersbad
 says stdout '{"event": "check", "codecs": [], "missing": []}' 0; fails moon open Game --moonlight --json --dir "$home/one"; has '"code": "no-encoder"'
 python3 -I "$here/test-moonlight.py"
 
+# The VM's memory, also with a Python that lacks these names, like uv's.
+python3 -IBc '
+import fcntl, importlib.machinery, importlib.util, os, sys
+for module, names in ((os, ("memfd_create", "MFD_CLOEXEC", "MFD_ALLOW_SEALING")), (fcntl, ("F_ADD_SEALS", "F_SEAL_GROW", "F_SEAL_SHRINK"))):
+    for name in names:
+        vars(module).pop(name, None)
+loader = importlib.machinery.SourceFileLoader("selene", sys.argv[1])
+selene = importlib.util.module_from_spec(importlib.util.spec_from_loader("selene", loader))
+loader.exec_module(selene)
+memory = selene.create_memory(4 << 20)
+assert os.readlink(f"/proc/self/fd/{memory}").startswith("/memfd:selene-memory ") and os.fstat(memory).st_size == 4 << 20
+assert fcntl.fcntl(memory, 1034) == 6 and not os.get_inheritable(memory)       # F_GET_SEALS: it neither grows nor shrinks
+' "$here/selene"
+
 # Commands at the same time don't undo each other's settings.
 for i in 1 2 3 4 5; do
   selene settings --dir "$home/two" --memory $((10 + i)) > /dev/null & one=$!
