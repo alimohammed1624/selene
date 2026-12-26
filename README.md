@@ -198,6 +198,7 @@ Windows, puts them there and can undo it. No Windows file is changed.
 | `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
 | `d3d` | The script that prepares a game for DirectX, and a [patch](d3d/README.md) for vkd3d-proton |
 | `src/common` | The small C runtime the drivers use |
+| `src/driver-version` | The date and version of all drivers, as Windows shows them |
 | `setup` | [One-command setup](setup/README.md) of a Windows VM for everyday use |
 | `client` | [The Selene window](client/README.md), in Rust with GTK 4 |
 | `stream` | [The program](stream/README.md) that shows Windows in Moonlight, in Rust |

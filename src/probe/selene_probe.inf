@@ -5,7 +5,7 @@ Signature   = "$WINDOWS NT$"
 Class       = SeleneProbe
 ClassGuid   = {6C0B5E0E-6B1C-4C0E-9A55-53454C4E0002}
 Provider    = %Provider%
-DriverVer   = 12/25/2026,0.0.1.0
+DriverVer   = @DRIVER_VERSION@
 CatalogFile = selene_probe.cat
 PnpLockdown = 1
 

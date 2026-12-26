@@ -7,6 +7,8 @@ root=$(cd "$(dirname "$0")/.." && pwd); tag=${1:?name the release tag, like v0.1
 commit=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["selene_commit"])' "$root/build/bundle/manifest.json")
 if [[ -n $(git -C "$root" status --porcelain) || $commit != "$(git -C "$root" rev-parse HEAD)" ]]; then
   echo "The bundle must come from a clean checkout of the current commit. Commit, build, run bundle.sh, then this." >&2; exit 1; fi
+version=$(sed 's/.*,//' "$root/src/driver-version")
+[[ $version == "${tag#v}".* ]] || { echo "The drivers call themselves $version. Set the date and version in src/driver-version, commit and build again." >&2; exit 1; }
 [[ -f $root/build/bundle/components/d3d/LICENSE ]] || { echo "The bundle has no Direct3D layers. Run scripts/build-d3d.sh first." >&2; exit 1; }
 rm -rf "$out"; mkdir -p "$out"
 pack() { tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$root" log -1 --format=%ct)" "$@"; }

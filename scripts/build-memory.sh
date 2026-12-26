@@ -22,5 +22,5 @@ lld-link /nologo /driver /tsaware:no /subsystem:native,10.00 /entry:FxDriverEntr
 for name in memcpy memset; do
   grep -qE "\s$name\s.*krt\.obj" "$out/selene_memory.map" || { echo "$name does not come from krt.c, see its comments" >&2; exit 1; }
 done
-cp "$root/src/memory/selene_memory.inf" "$out/"
+sed "s|@DRIVER_VERSION@|$(<"$root/src/driver-version")|" "$root/src/memory/selene_memory.inf" > "$out/selene_memory.inf"
 ls -l "$out/selene_memory.sys"
