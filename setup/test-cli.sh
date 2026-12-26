@@ -34,6 +34,20 @@ ln -s "$home" "$home/up"
 bash -c 'sleep 60; true' qemu -pidfile "$home/up/one/qemu.pid" & echo $! > "$home/one/qemu.pid"; sleep 0.3
 fails selene remove --yes --dir "$home/one"; has "Windows is running"; kill %1; rm "$home/one/qemu.pid"
 
+# Moonlight: what is missing is named before Windows starts. Moonlight and the server here are not the real ones.
+mkdir -p "$home/bin" "$home/repo/build/stream"; server=$home/repo/build/stream/selene-stream; ln -s "$(command -v python3)" "$home/bin/python3"
+moon() { env -i PATH="$home/bin" HOME="$home/user" DISPLAY=:none python3 -I "$home/repo/setup/selene" "$@" 2>&1; }
+says() { printf '#!%s\nimport sys\nsys.%s.write("""%s""")\nsys.exit(%s)\n' "$home/bin/python3" "$1" "$2" "$3" > "$server"; chmod +x "$server"; }
+fails selene stream --json --dir "$home/one"; has '"code": "no-desktop"'
+fails moon stream --json --dir "$home/one"; has '"code": "no-moonlight"'; has moonlight-qt
+printf '#!/bin/sh\nexit 1\n' > "$home/bin/moonlight"; chmod +x "$home/bin/moonlight"
+sed -i 's/"memory": 8/"memory": 8, "render_node": "gpu"/' "$home/one/config.json"
+says stderr "selene-stream: error while loading shared libraries: libfreerdp-client3.so.3: cannot open shared object file" 127
+fails moon stream --json --dir "$home/one"; has '"code": "missing-part"'; has libfreerdp-client3-3
+says stdout '{"event": "check", "codecs": ["h264"], "missing": ["videoparsersbad"]}' 0; fails moon stream --json --dir "$home/one"; has gst-plugins-bad
+says stdout '{"event": "check", "codecs": [], "missing": []}' 0; fails moon open Game --moonlight --json --dir "$home/one"; has '"code": "no-encoder"'
+python3 -I "$here/test-moonlight.py"
+
 # Commands at the same time don't undo each other's settings.
 for i in 1 2 3 4 5; do
   selene settings --dir "$home/two" --memory $((10 + i)) > /dev/null & one=$!

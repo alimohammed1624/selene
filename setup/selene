@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create and run a Windows 11 VM that uses your Linux GPU through Selene."""
-import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, importlib.util, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -71,6 +71,9 @@ def run(*command, **options):
 class Machine:
     """One VM and its directory. config.json holds its settings and its stage:
     installing, windows (Windows and SSH work) or ready."""
+
+    # QEMU's -display and -audiodev, if a stream to Moonlight wants its own.
+    display = sound = None
 
     def __init__(self, directory):
         self.dir = Path(directory).expanduser().resolve()
@@ -183,15 +186,16 @@ class Machine:
             "-drive", f"if=pflash,format={vars_format},file={escape(self.path('vars.fd'))}",
             "-drive", f"if=none,id=system,{disk},file=disk.qcow2",
             "-device", "nvme,serial=selene0,drive=system,bootindex=0",
-            "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{config['ssh_port']}-:22,hostfwd=tcp:{config['rdp_listen']}:{config['rdp_port']}-:3389",
+            "-chardev", "socket,id=mouse,path=mouse.sock,server=on,wait=off",      # to selene-mouse.cs, at a network address of its own
+            "-netdev", f"user,id=net,guestfwd=tcp:10.0.2.100:47123-chardev:mouse,hostfwd=tcp:127.0.0.1:{config['ssh_port']}-:22,hostfwd=tcp:{config['rdp_listen']}:{config['rdp_port']}-:3389",
             "-device", "e1000e,netdev=net",
             "-device", "qemu-xhci,id=usb", "-device", "usb-tablet,id=pointer,bus=usb.0",
             "-chardev", "socket,id=gamepad,path=gamepad.sock,server=on,wait=off", "-device", "usb-redir,chardev=gamepad,bus=usb.0",
             "-device", f"VGA,edid=on,xres={width},yres={height},vgamem_mb=64",
-            *gpu_options(config["render_node"], config["hostmem"], window),
-            "-audiodev", f"{sound_system()},id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound",
+            *gpu_options(config["render_node"], config["hostmem"], window or self.display),
+            "-audiodev", f"{not window and self.sound or sound_system()},id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound",
             "-qmp", "unix:qmp.sock,server=on,wait=off", "-serial", "file:serial.log", *media]
-        for name in ("qmp.sock", "gamepad.sock", "qemu.pid"):
+        for name in ("qmp.sock", "gamepad.sock", "mouse.sock", "qemu.pid"):
             self.path(name).unlink(missing_ok=True)
         with open(self.path("qemu.log"), "w") as log:
             process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -607,7 +611,7 @@ def download(release, path):
         if hashlib.sha256(path.read_bytes()).hexdigest() == release["sha256"]:
             return
         reason = "the file is incomplete or was changed"
-    raise Problem(f"The drivers could not be downloaded from {release['url']}: {reason}. Check your internet connection and run the same command again.")
+    raise Problem(f"The download from {release['url']} failed: {reason}. Check your internet connection and run the same command again.")
 
 
 def check_all(options, directory):
@@ -1048,9 +1052,7 @@ class Session:
         client = find_freerdp(single)
         if not rdp_answers(machine):
             raise Problem("Remote Desktop doesn't answer in the VM. Try: selene status", "no-answer")
-        arguments = [f"/v:{connect_address(machine)}:{machine.config['rdp_port']}", "/u:selene", f"/p:{machine.path('password').read_text().strip()}",
-                     f"/cert:fingerprint:sha256:{prepare_session(machine, single)}", "/auth-pkg-list:none,ntlm", f"/t:{title}", f"/client-hostname:{name}", "+clipboard",
-                     "/network:lan", "/gfx:AVC444", *options]
+        arguments = [*session_arguments(machine, name, single), f"/t:{title}", "+clipboard", *options]
         self.ended = False
         signal.signal(signal.SIGTERM, self.end)
         # Arguments go through standard input: other users can read a program's command line.
@@ -1077,6 +1079,12 @@ class Session:
         if self.ended or code in (0, 1, 11, 13):
             return "closed"
         return {2: "signed out", 12: "signed out", 5: "elsewhere"}.get(code, code)
+
+
+def session_arguments(machine, name, single=False):
+    """FreeRDP's options for reaching the VM. They contain the password."""
+    return [f"/v:{connect_address(machine)}:{machine.config['rdp_port']}", "/u:selene", f"/p:{machine.path('password').read_text().strip()}",
+            f"/cert:fingerprint:sha256:{prepare_session(machine, single)}", "/auth-pkg-list:none,ntlm", f"/client-hostname:{name}", "/network:lan", "/gfx:AVC444"]
 
 
 def die_with_parent():
@@ -1140,6 +1148,7 @@ def desktop(machine, mode, screen, options, app=None):
     log = open(machine.path("session.log"), "w") if Output.json else None       # FreeRDP's own messages are no JSON
     session = Session(machine, "Windows (Selene)", f"selene-{mode}", f"/size:{screen[0]}x{screen[1]}", *(["/f"] if options.full_screen else []), *options.freerdp, log=log)
     pad = gamepad_bridge(machine, options) if mode == "play" else None
+    speakers = moonlight().speakers(sys.modules[__name__], machine) if mode == "play" else None
     try:
         if app:
             open_in_session(machine, app, mode, session.process)
@@ -1151,8 +1160,8 @@ def desktop(machine, mode, screen, options, app=None):
         ending, replaced = "closed", False
     finally:
         session.end()
-        if pad:
-            pad.terminate()
+        for helper in filter(None, (pad, speakers)):
+            helper.terminate()
         taken.close()
     if ending == "elsewhere":
         say("Windows was opened from another place, so this window closed")
@@ -1160,6 +1169,19 @@ def desktop(machine, mode, screen, options, app=None):
         show_windows(machine)
     if isinstance(ending, int):
         raise Problem(f"FreeRDP stopped with code {ending}.", "freerdp")
+
+
+def moonlight():
+    """The part for the Moonlight app, in a file of its own."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("moonlight", HERE / "moonlight.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stream(machine, options):
+    moonlight().stream(sys.modules[__name__], machine, options)
 
 
 def windows(machine, _options):
@@ -1183,6 +1205,7 @@ def hold(machine, _options):
     connection starts only the helper, which opens the programs."""
     taken = take_session(machine, "windows")
     failures, vm, store = [], machine.pid(), StoreWindows()
+    speakers = moonlight().speakers(sys.modules[__name__], machine)
     while vm and machine.pid() == vm:
         # The VM's own sound card, as in play: sound doesn't stop when the session changes hands.
         session = Session(machine, "Selene", "selene-windows", "/app:program:||selene-apps", "/audio-mode:server", *screen_options())
@@ -1197,6 +1220,8 @@ def hold(machine, _options):
         if len(failures) > 3:
             raise Problem(f"FreeRDP stopped with code {ending}.", "freerdp")
         time.sleep(1)
+    if speakers:
+        speakers.terminate()
     taken.close()
 
 
@@ -1276,7 +1301,7 @@ def shown(machine, mode, process=None):
 # --- Programs in Windows -------------------------------------------------------
 
 def helper_version():
-    return hashlib.sha256(b"".join((HERE / "guest" / name).read_bytes() for name in ("selene-apps.cs", "install-apps.ps1"))).hexdigest()[:16]
+    return hashlib.sha256(b"".join((HERE / "guest" / name).read_bytes() for name in ("selene-apps.cs", "selene-mouse.cs", "install-apps.ps1"))).hexdigest()[:16]
 
 
 def ensure_helper(machine):
@@ -1290,7 +1315,7 @@ def ensure_helper(machine):
 
 def install_helper(machine):
     say("Preparing Windows to show single programs")
-    answer = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/selene-apps.cs", HERE / "guest/install-apps.ps1",
+    answer = run("scp", "-q", "-P", machine.config["ssh_port"], *machine.ssh_options(), HERE / "guest/selene-apps.cs", HERE / "guest/selene-mouse.cs", HERE / "guest/install-apps.ps1",
                  "selene@127.0.0.1:C:/Program Files/Selene/")
     if answer.returncode == 0:
         answer = machine.ssh("powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Selene\\install-apps.ps1\"; exit $LASTEXITCODE", 300)
@@ -1421,6 +1446,9 @@ def open_in_session(machine, app, mode, process=None, patience=90):
 
 
 def open_app(machine, options):
+    if options.moonlight:
+        options.words = [options.app]
+        return stream(machine, options)
     machine.require("ready")
     require_desktop()
     look_once(machine)
@@ -1440,7 +1468,7 @@ def open_app(machine, options):
             mode = connect_windows(machine)
         machine.locked.close()
     # What is open for games stays: another game may be running in it.
-    if on_desktop and mode != "play":
+    if on_desktop and mode not in ("play", "stream"):
         options.app, options.window, options.full_screen, options.gamepad, options.freerdp = app["id"], False, False, None, []
         return play(machine, options)
     try:
@@ -1633,7 +1661,7 @@ def remove(machine, options):
         raise Problem("Windows is running. Stop it first with: selene stop")
     machine.lock()
     names = ["disk.qcow2", "vars.fd", "answers.iso", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
-             "qmp.sock", "gamepad.sock", "gamepad.hold", "screen.png", "session", "session.log", "apps.json", "added.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
+             "qmp.sock", "gamepad.sock", "gamepad.hold", *(f"gamepad{n}.{kind}" for n in (2, 3, 4) for kind in ("sock", "hold")), "mouse.sock", "screen.png", "session", "session.log", "stream.log", "apps.json", "added.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
     icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]
     if (games := machine.config.get("games_disk")) and os.path.lexists(games):
@@ -1645,6 +1673,7 @@ def remove(machine, options):
         say(f"  and {len(icons)} pictures of programs in icons")
     confirm("Delete it for good?", options.yes)
     shutil.rmtree(machine.path("answers"), ignore_errors=True)
+    shutil.rmtree(machine.path("moonlight"), ignore_errors=True)        # what Moonlight is paired with
     for path in [*icons, *present]:
         path.unlink()
     try:
@@ -1897,7 +1926,11 @@ def main():
     program = command(open_app, "Open a program from Windows in its own window, or a game with your GPU", name="open")
     program.add_argument("app", metavar="PROGRAM", help="its name or ID from \"selene apps\", or its path in Windows")
     program.add_argument("--play", action="store_true", help="open it as \"selene play\" does, with your gamepad")
-    program.add_argument("--as-is", action="store_true", help="don't prepare a game for your GPU")
+    program.add_argument("--moonlight", action="store_true", help="open it as \"selene stream\" does, in the Moonlight app")
+    shown = command(stream, "Open Windows in the Moonlight app, with sound, mouse and gamepads")
+    shown.add_argument("words", nargs="*", metavar="PROGRAM", help="open this program from \"selene apps\" in it. After --, extra options for Moonlight can follow")
+    for target in (program, shown):
+        target.add_argument("--as-is", action="store_true", help="don't prepare a game for your GPU")
     command(windows, "Show the programs that are open in Windows in their own windows")
     extra = command(add, "Add a program to the list by its path in Windows")
     extra.add_argument("path", help="like 'C:\\Tools\\editor.exe'")
