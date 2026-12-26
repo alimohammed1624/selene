@@ -13,8 +13,8 @@ rust=$RUSTUP_HOME/toolchains/$version-x86_64-unknown-linux-gnu; built=$root/buil
 pkg-config --exists 'freerdp3 >= 3.15' freerdp-client3 winpr3 'gstreamer-app-1.0 >= 1.24' gstreamer-video-1.0 opus ||
   { echo "The development files of FreeRDP 3.15, GStreamer 1.24 or newer, or Opus are missing" >&2; exit 1; }
 export PATH=$rust/bin:$PATH CARGO_BUILD_JOBS=${JOBS:-12}
-# Keep the names of local directories out of the program.
-export RUSTFLAGS="--remap-path-prefix=$root=selene --remap-path-prefix=$HOME=home"
+# Keep the names of local directories out of the program. Rust applies the last one that fits.
+export RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$root=selene"
 cd "$root/stream"
 
 build() { cargo build --release --locked "$@"; install -Dm755 "$CARGO_TARGET_DIR/release/selene-stream" "$built"; }
