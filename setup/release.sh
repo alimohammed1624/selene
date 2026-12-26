@@ -17,6 +17,11 @@ files=("$out/selene-drivers-$tag.tar.xz" "$out/vkd3d-proton-source-$tag.tar.xz"
   "$out/selene-client-$tag-x86_64"{,-licenses.txt} "$out/selene-stream-$tag-x86_64"{,-licenses.txt})
 pack() { tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" "$@"; }
 
+follows_main() {
+  git fetch -q origin main
+  git merge-base --is-ancestor FETCH_HEAD HEAD || stop "main on GitHub has commits that are missing here. Merge them, then build again."
+}
+
 # The commit to publish must be the one that was built, plus the records of these files.
 ready() {
   local built file record
@@ -28,8 +33,7 @@ ready() {
     record=$(grep -lF "/$tag/${file##*/}\"" "${records[@]}") || stop "No record names $file. Run: setup/release.sh build $tag"
     grep -qF "\"$(sha256sum "$file" | cut -d' ' -f1)\"" "$record" || stop "$record has another checksum. Run: setup/release.sh build $tag"
   done
-  git fetch -q origin main
-  git merge-base --is-ancestor FETCH_HEAD HEAD || stop "main on GitHub has commits that are missing here. Merge them, then build again."
+  follows_main
 }
 
 # What GitHub has must be what was built.
@@ -41,6 +45,7 @@ uploaded() {
 case $step in
   build)
     [[ -z $(git status --porcelain -- . "${others[@]}") ]] || stop "Commit your changes first."
+    follows_main
     grep -qx "version = \"${tag#v}\"" client/Cargo.toml || stop "Set the version in client/Cargo.toml and its Cargo.lock to ${tag#v}, and commit them."
     STALL_ONCE=0 scripts/build-kmd.sh; scripts/build-memory.sh
     for file in build/kmd/selene.inf build/memory/selene_memory.inf; do
