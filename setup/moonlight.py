@@ -326,12 +326,15 @@ def reach_windows(selene, machine):
 # How Windows says that a session ended because somebody signed out. A restart and a shutdown look the same.
 SIGNED_OUT = (1, 2, 12)
 ELSEWHERE, DISCONNECTED = 5, 11         # Windows was opened from another place, or somebody disconnected the session
+OPENED = "Windows was opened from another place, so Moonlight closes"
 
 
 def come_back(selene, machine, vm, server, app, reason):
     """Windows closed the session. True once it is there again after a restart or a fault,
     in the same QEMU: a new one belongs to another command, which may want the session."""
     if reason in (ELSEWHERE, DISCONNECTED):
+        if reason == ELSEWHERE:
+            selene.say(OPENED)
         return False
     selene.say("Windows closed the connection. Waiting to see whether it comes back")
     begin, down = time.monotonic(), reason not in SIGNED_OUT
@@ -341,6 +344,8 @@ def come_back(selene, machine, vm, server, app, reason):
         if not selene.rdp_answers(machine, 1):
             down = True         # a restart stops Remote Desktop within seconds, signing out doesn't
         elif down or time.monotonic() - begin > 20:
+            if reason == 1 and not down:        # Windows 11 says 1 for ELSEWHERE too, and 12 when the user signs out
+                selene.say(OPENED)
             return down and machine.pid() == vm
         time.sleep(0.5)
     return False
@@ -386,7 +391,7 @@ def stream(selene, machine, options):
 
     signal.signal(signal.SIGTERM, replace)
     server = window = None
-    signed_out = elsewhere = False
+    signed_out = False
     try:
         sound = gives_sound(selene, machine)
         if not sound:
@@ -421,7 +426,7 @@ def stream(selene, machine, options):
                 if losses > 5:
                     raise selene.Problem(f"Remote Desktop doesn't let Moonlight's server in (code {event['code']:#x}). Details are in {machine.path('stream.log')}", "freerdp")
                 if not come_back(selene, machine, vm, server, window, event["reason"]):
-                    signed_out, elsewhere = event["reason"] in SIGNED_OUT, event["reason"] == ELSEWHERE
+                    signed_out = event["reason"] in (*SIGNED_OUT, ELSEWHERE)      # single windows would take the session back from there
                     break
                 try:
                     machine.wait_reachable()
@@ -441,7 +446,5 @@ def stream(selene, machine, options):
             server.close()
         taken.close()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if elsewhere:               # single windows would take the session back from there
-            selene.say("Windows was opened from another place, so Moonlight closed")
-        elif restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
+        if restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
             selene.show_windows(machine)

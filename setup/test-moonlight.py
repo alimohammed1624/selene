@@ -111,6 +111,10 @@ def closes(reason):
 
 assert closes(moonlight.ELSEWHERE) == (True, False)
 assert closes(moonlight.DISCONNECTED) == (False, True)
+usual, now = moonlight.time, iter(range(0, 1000, 5))            # Windows 11 says 1 instead, like for a restart, so stream waits 20 seconds
+moonlight.time = types.SimpleNamespace(monotonic=lambda: next(now), sleep=lambda _seconds: None)
+assert closes(1) == (True, False) and closes(12) == (False, False)
+moonlight.time = usual
 
 # Windows comes back in the same QEMU. A new one belongs to another command, even if nobody saw the old one end.
 def comes_back(*pids):
