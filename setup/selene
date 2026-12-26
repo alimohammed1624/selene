@@ -834,6 +834,7 @@ def install_drivers(machine, bundle):
         result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}; exit $LASTEXITCODE", 900)
     if result.returncode not in (0, 3010 & 255, 3010):
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
+    machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
     say("Restarting Windows")
     machine.shut_down()
@@ -855,7 +856,7 @@ def install_drivers(machine, bundle):
         say("  Note: Windows can't give unused memory back, because its driver or device doesn't work", "note")
     if not rdp_answers(machine):
         raise Problem("Remote Desktop doesn't answer in the VM.")
-    machine.save(stage="ready", version=manifest["version"], selene_commit=manifest["selene_commit"])
+    machine.save(stage="ready")
 
 
 def guest_gpu(machine, seconds=20):
@@ -991,7 +992,7 @@ def status(machine, options):
     say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(disk_used(machine)) if disk_used(machine) else 'no'} disk used")
     if used := memory_used(machine):
         say(f"Memory:     {size(used)} of {config['memory']} GB in use")
-    if "version" in config:
+    if "version" in config and config["stage"] == "ready":
         say(f"Drivers:    Selene {config['version']} ({config['selene_commit'][:7]})")
     if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
         return say("Problem:    Windows is paused because the drive with its disk is full. Free some space, then run: selene start")
