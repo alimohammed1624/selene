@@ -108,6 +108,7 @@ static class SeleneApps
             case "hello": return new { client = ClientName(), windows = Windows().Select(Title).ToArray() };
             case "list": return new { apps = StartMenu().Concat(SteamGames()).ToArray() };
             case "prepared": return new { folders = Prepared(Text(request, "path")) };
+            case "shown": return SelenePrograms.Shown(Windows());
             case "describe": return Describe(Text(request, "path"));
             case "open": return Open(Text(request, "target"), Text(request, "arguments"), Convert.ToInt32(request["wait"]));
             case "close":

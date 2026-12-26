@@ -47,6 +47,21 @@ fails moon stream --json --dir "$home/one"; has '"code": "missing-part"'; has li
 says stdout '{"event": "check", "codecs": ["h264"], "missing": ["videoparsersbad"]}' 0; fails moon stream --json --dir "$home/one"; has gst-plugins-bad
 says stdout '{"event": "check", "codecs": [], "missing": []}' 0; fails moon open Game --moonlight --json --dir "$home/one"; has '"code": "no-encoder"'
 python3 -I "$here/test-moonlight.py"
+python3 -I "$here/test-programs.py"
+
+# What a terminal is told to type doesn't reach the window, which has buttons.
+fails selene start --dir "$home/three"; has "selene create"; fails selene start --json --dir "$home/three"; has '"code": "no-vm"'; [[ $out != *"selene create"* ]]
+fails selene stream --window; has usage
+# The check names everything that is missing at once, with a code for the window's button.
+sed -i "s|\"firmware\": \\[\\]|\"firmware\": [\"$home/no-firmware\"]|" "$home/one/config.json"
+out=$(moon check --json --dir "$home/one"); has '"code": "missing"'; has "QEMU is missing"; has "no-firmware is missing"; has '"off": true'; python3 -Ic 'import json, sys; assert len(json.loads(sys.argv[1].splitlines()[-1])["checks"]) == 9' "$out"
+out=$(moon check --dir "$home/one"); has "setup/README.md"; has "problems found"
+# Programs and the GPU, as far as that needs no Windows. An unknown VM file is left alone.
+printf '%s\n' '[{"id": "app:n", "name": "Notepad", "kind": "program", "target": "C:\\Windows\\notepad.exe"}, {"id": "app:d", "name": "Draw", "kind": "program", "target": "C:\\Draw\\draw.exe"}]' > "$home/one/apps.json"
+echo '{"app:d": {"files": "in place", "seen": "used"}}' > "$home/one/gpu.json"
+out=$(selene apps --dir "$home/one"); has "Draw  (used your GPU when last open)"; fails selene gpu Notepad --json --dir "$home/one"; has '"code": "protected"'
+mkdir "$home/three"; cp "$home/two/config.json" "$home/three"; out=$(selene remove --yes --json --dir "$home/three"); has '"type": "result"'; [[ ! -e $home/three ]]
+out=$(selene remove --list --dir "$home/one"); has "$home/one/gpu.json"; [[ -e $home/one/config.json ]]
 
 # Single windows on several screens: the first screen named is 0,0 for Windows, so it must be the one at X11's 0,0.
 # Otherwise every click lands beside its window. FreeRDP lists the primary screen first, wherever it is.
