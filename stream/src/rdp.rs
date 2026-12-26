@@ -382,6 +382,8 @@ pub fn run(screen: &Arc<Screen>, arguments: &[String]) -> Ending {
 /// The scan code of a key. Moonlight names keys by their place on a US keyboard, and Windows
 /// applies the layout of the session.
 fn scan_code(windows_code: u8, evdev_code: u16) -> u32 {
+    // Linux calls the Menu key 127, and FreeRDP only knows it by the number 139.
+    let evdev_code = if evdev_code == 127 { 139 } else { evdev_code };
     // SAFETY: two table lookups that accept any number.
     unsafe {
         let key = match evdev_code {
@@ -608,6 +610,7 @@ mod tests {
             (0x61, 79, 0x4f),   // 1 on the number pad
             (0x7b, 88, 0x58),   // F12
             (0x5b, 125, 0x15b), // Windows
+            (0x5d, 127, 0x15d), // Menu
         ] {
             assert_eq!(scan_code(windows, evdev), code, "{windows:#x}");
         }
