@@ -63,8 +63,12 @@ Moonlight  ←→  selene-stream  ←→  Remote Desktop (FreeRDP)   picture, mo
   vibrates. `gamepad.py --hold` keeps it plugged in until the VM stops.
 - **Remote Desktop does send mouse movement.** It marks it with a flag that games made with
   Godot don't accept. So a helper in Windows moves the mouse from inside when a game has hidden
-  the cursor. A cursor that shows is moved to a position, which also works in Windows' question
-  about administrator rights.
+  the cursor. It has administrator rights, because Windows drops movement from a program without
+  them while a program with them is in front. A cursor that shows is moved to a position, which
+  also works in Windows' question about administrator rights.
+- **Windows takes a gamepad's state every 4 ms.** QEMU queues what comes faster, for example from a
+  gamepad with 1000 reports a second, and Windows then lags behind by seconds. So
+  `gamepad.py --hold` keeps only the newest position, and every change of a button.
 - **Keep no SSH connection open.** The SSH server in Windows (10.4 preview) can sleep through new
   connections until an old one ends. The mouse first went through a tunnel, and Windows then
   seemed dead for minutes, while its picture moved. QEMU now passes the address 10.0.2.100 in

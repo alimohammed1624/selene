@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Part of selene-apps.exe. Moves the mouse from inside the desktop session while Windows is
-// shown in Moonlight. Remote Desktop can send movement too, but marks it with a flag that some
-// games don't accept, for example those made with Godot. QEMU passes what arrives at this
-// address on to the socket mouse.sock of the VM, where stream/src/rdp.rs waits for us.
+// Part of selene-apps.exe, which runs this as a process of its own, "selene-apps.exe mouse". Moves the
+// mouse from inside the desktop session while Windows is shown in Moonlight. Remote Desktop can send
+// movement too, but marks it with a flag that some games don't accept, for example those made with
+// Godot. QEMU passes what arrives at this address on to the socket mouse.sock of the VM, where
+// stream/src/rdp.rs waits for us.
 using System;
 using System.IO;
 using System.Net.Sockets;
@@ -14,12 +15,7 @@ static class SeleneMouse
     const string Host = "10.0.2.100";
     const int Port = 47123;
 
-    public static void Listen()
-    {
-        new Thread(Serve) { IsBackground = true }.Start();
-    }
-
-    static void Serve()
+    public static void Serve()
     {
         for (; ; Thread.Sleep(2000))
         {
