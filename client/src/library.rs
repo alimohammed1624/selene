@@ -9,7 +9,7 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::{backend::App, store::Memory};
+use crate::{backend::App, gpu, store::Memory};
 
 const ICON: i32 = 56;
 
@@ -175,7 +175,16 @@ impl Library {
 
     fn tile(&self, app: &App, pinned: bool) -> gtk::FlowBoxChild {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        content.append(&self.picture(app));
+        let picture = gtk::Overlay::builder().child(&self.picture(app)).halign(gtk::Align::Center).build();
+        let mark = gpu::mark(app);
+        if let Some((text, filled, _)) = mark {
+            let sign = gtk::Label::builder().label(text).halign(gtk::Align::End).valign(gtk::Align::End).css_classes(["gpu"]).build();
+            if filled {
+                sign.add_css_class("used");
+            }
+            picture.add_overlay(&sign);
+        }
+        content.append(&picture);
         let name = gtk::Label::builder()
             .label(&app.name)
             .justify(gtk::Justification::Center)
@@ -187,23 +196,23 @@ impl Library {
             .max_width_chars(11)
             .build();
         content.append(&name);
-        let note = match (app.is_game(), app.prepared) {
-            (true, Some(true)) => Some("Uses your GPU"),
-            (true, _) => Some("Not prepared yet"),
-            _ => None,
-        };
+        let note = (app.is_game() && app.prepared != Some(true)).then_some("Not prepared yet");
         if let Some(note) = note {
             content.append(&gtk::Label::builder().label(note).css_classes(["caption", "dim-label"]).build());
         }
         // FlowBoxChild has no place for data, so its name carries the program's ID.
         let tile = gtk::FlowBoxChild::builder().child(&content).name(&app.id).css_classes(["tile"]).build();
         // The tile cuts off longer names.
-        if app.name.chars().count() > 20 {
-            tile.set_tooltip_text(Some(&app.name));
-        }
+        let long = (app.name.chars().count() > 20).then_some(app.name.as_str());
+        let meaning = mark.map(|(_, _, meaning)| meaning);
+        let tip = [long, meaning].into_iter().flatten().collect::<Vec<_>>().join("\n");
+        tile.set_tooltip_text((!tip.is_empty()).then_some(&tip));
         let label = [Some(app.name.as_str()), note, pinned.then_some("pinned")].into_iter().flatten().collect::<Vec<_>>().join(", ");
         tile.update_property(&[gtk::accessible::Property::Label(&label), gtk::accessible::Property::HasPopup(true)]);
-        add_menu(&tile, menu(app, pinned));
+        if let Some(meaning) = meaning {
+            tile.update_property(&[gtk::accessible::Property::Description(meaning)]);
+        }
+        add_menu(&tile, menu(app, pinned), switch(&tile, app));
         tile
     }
 }
@@ -256,40 +265,72 @@ fn menu(app: &App, pinned: bool) -> gio::Menu {
     }
     add(&first, if pinned { "Unpin" } else { "Pin" }, "win.pin");
     menu.append_section(None, &first);
-    if app.is_game() {
-        if app.prepared == Some(true) {
-            add(&second, "Undo Preparation", "win.undo");
-        } else {
-            add(&second, "Prepare for Your GPU", "win.prepare");
+    if app.gpu.is_some() {
+        second.append(Some("Use Your GPU"), Some("tile.gpu"));
+        if app.gpu.as_deref() == Some("replaced") {
+            add(&second, "Remove the Added Files", "win.gpu-off");
         }
+        menu.append_section(gpu::mark(app).map(|(_, _, meaning)| meaning), &second);
     }
     if app.added {
-        add(&second, "Remove From List", "win.forget");
-    }
-    if second.n_items() > 0 {
-        menu.append_section(None, &second);
+        let third = gio::Menu::new();
+        add(&third, "Remove From List", "win.forget");
+        menu.append_section(None, &third);
     }
     menu
 }
 
+/// "Use Your GPU" in the menu has a check mark, so it needs an action with a state.
+fn switch(tile: &gtk::FlowBoxChild, app: &App) -> gio::SimpleActionGroup {
+    let on = gpu::is_on(app);
+    let switch = gio::SimpleAction::new_stateful("gpu", None, &on.to_variant());
+    let (place, id) = (tile.downgrade(), app.id.to_variant());
+    // The mark follows once Windows has done it.
+    switch.connect_activate(move |_, _| {
+        if let Some(tile) = place.upgrade() {
+            let _ = tile.activate_action(if on { "win.gpu-off" } else { "win.gpu-on" }, Some(&id));
+        }
+    });
+    let group = gio::SimpleActionGroup::new();
+    group.add_action(&switch);
+    group
+}
+
 /// Opens the menu with the right mouse button, a long press, the Menu key or Shift+F10.
-fn add_menu(tile: &gtk::FlowBoxChild, menu: gio::Menu) {
+fn add_menu(tile: &gtk::FlowBoxChild, menu: gio::Menu, actions: gio::SimpleActionGroup) {
     let show = Rc::new(glib::clone!(
         #[weak]
         tile,
         move |at: Option<(f64, f64)>| {
+            // Not in the tile: FlowBox and ScrolledWindow move the focus out of a menu
+            // inside them, and a Stack hides it from screen readers.
+            let Some(parent) = tile.ancestor(adw::ToolbarView::static_type()) else { return };
+            let Some(place) = tile.compute_bounds(&parent) else { return };
             let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_parent(&tile);
+            popover.insert_action_group("tile", Some(&actions));
+            popover.set_parent(&parent);
             popover.set_has_arrow(false);
-            if let Some((x, y)) = at {
-                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            }
+            popover.set_pointing_to(Some(&match at {
+                Some((x, y)) => gdk::Rectangle::new(place.x() as i32 + x as i32, place.y() as i32 + y as i32, 1, 1),
+                None => gdk::Rectangle::new(place.x() as i32, place.y() as i32, place.width() as i32, place.height() as i32),
+            }));
             // The chosen action runs after the menu closed, and needs its parent.
-            popover.connect_closed(|popover| {
-                let popover = popover.clone();
-                glib::idle_add_local_once(move || popover.unparent());
-            });
-            popover.popup();
+            popover.connect_closed(glib::clone!(
+                #[weak]
+                tile,
+                move |popover| {
+                    let popover = popover.clone();
+                    glib::idle_add_local_once(move || {
+                        let inside = popover.focus_child().is_some();
+                        popover.unparent();
+                        if inside {
+                            tile.grab_focus();
+                        }
+                    });
+                }
+            ));
+            // GTK adds the lines between the sections a moment later, and wouldn't make room for them.
+            glib::idle_add_local_once(move || popover.popup());
         }
     ));
     let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();

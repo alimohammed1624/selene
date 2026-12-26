@@ -5,6 +5,21 @@
 .tile image {
   margin-bottom: 4px;
 }
+.gpu {
+  margin: 0 0 2px;
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 0.65em;
+  font-weight: bold;
+  color: @window_fg_color;
+  background: @window_bg_color;
+  border: 1px solid alpha(@window_fg_color, 0.45);
+}
+.gpu.used {
+  color: @window_bg_color;
+  background: alpha(@window_fg_color, 0.75);
+  border-color: transparent;
+}
 .section-title {
   margin: 0 6px 2px;
 }

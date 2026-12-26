@@ -177,6 +177,9 @@ impl Setup {
         content.append(&source);
         content.append(&place);
         content.append(&problem);
+        let needed = gtk::Button::builder().label("Show What's Needed").halign(gtk::Align::Center).visible(false).build();
+        needed.set_detailed_action_name("win.guide('what-you-need')");
+        content.append(&needed);
         let page = page("Set Up Windows", &content, Some(check.upcast_ref()));
 
         let ui = self.ui.clone();
@@ -229,11 +232,12 @@ impl Setup {
         check.connect_clicked(move |check| {
             let (Some(ui), Some(iso)) = (ui.upgrade(), iso.borrow().clone()) else { return };
             let wish = Wish { iso, dir: dir.borrow().clone(), memory: memory.value() as u32, cpus: cpus.value() as u32, disk: disk.value() as u32 };
-            let (check, problem) = (check.clone(), problem.clone());
+            let (check, problem, needed) = (check.clone(), problem.clone(), needed.clone());
             glib::spawn_future_local(async move {
                 check.set_sensitive(false);
                 check.set_label("Checking…");
                 problem.set_visible(false);
+                needed.set_visible(false);
                 let arguments = wish.arguments("--check");
                 let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
                 let mut found = Vec::new();
@@ -260,6 +264,7 @@ impl Setup {
                     Err(failure) => {
                         problem.set_label(&failure.text);
                         problem.set_visible(true);
+                        needed.set_visible(failure.is("missing"));
                         ui.announce(&failure.text);
                     }
                 }

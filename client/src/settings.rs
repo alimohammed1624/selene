@@ -34,15 +34,29 @@ pub fn open(ui: &Rc<Ui>) {
     }
 
     let hardware = adw::PreferencesGroup::builder().title("Windows").description("Changes count from the next start of Windows.").build();
-    let memory = spin("Memory", "In GB", (4, memory - 1), vm.memory);
+    let taken = vm.memory_used.map(|used| format!(". Windows takes {:.1} now, the rest is free for Linux", used as f64 / f64::from(1 << 30)));
+    let memory = spin("Memory", &format!("In GB{}", taken.unwrap_or_default()), (4, memory - 1), vm.memory);
     let cpus = spin("Processors", "CPU cores that Windows may use", (2, cpus.min(64)), vm.cpus);
     let names: Vec<String> = sizes.iter().map(|(width, height)| format!("{width} × {height}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let picture = adw::ComboRow::builder().title("Picture size for games").model(&gtk::StringList::new(&names)).build();
+    let games = adw::PreferencesGroup::builder().title("Desktop and games").build();
+    let picture = adw::ComboRow::builder()
+        .title("Picture size for games")
+        .subtitle("From the next start of Windows")
+        .model(&gtk::StringList::new(&names))
+        .build();
     picture.set_selected(sizes.iter().position(|entry| *entry == size).unwrap_or(0) as u32);
     hardware.add(&memory);
     hardware.add(&cpus);
-    hardware.add(&picture);
+    games.add(&picture);
+    let full_screen = adw::SwitchRow::builder().title("Open on the whole screen").subtitle("Ctrl+Alt+Enter switches back").build();
+    full_screen.set_active(ui.store.get(&vm.dir).full_screen);
+    games.add(&full_screen);
+    let captured = adw::ActionRow::builder().title("Captured mouse").subtitle("For games in which the mouse turns the view").build();
+    let capture = gtk::Button::builder().label("Open…").valign(gtk::Align::Center).build();
+    captured.add_suffix(&capture);
+    captured.set_activatable_widget(Some(&capture));
+    games.add(&captured);
 
     let graphics = adw::PreferencesGroup::builder().title("Graphics").build();
     let gpu = adw::ActionRow::builder()
@@ -60,12 +74,26 @@ pub fn open(ui: &Rc<Ui>) {
     let place = adw::PreferencesGroup::builder().title("Virtual machine").build();
     let folder = adw::ActionRow::builder().title("Folder").subtitle(glib::markup_escape_text(&vm.dir)).subtitle_selectable(true).build();
     let change = gtk::Button::builder().label("Change…").valign(gtk::Align::Center).tooltip_text("Use another VM").build();
+    let show = gtk::Button::builder().icon_name("folder-open-symbolic").tooltip_text("Open Its Folder").valign(gtk::Align::Center).build();
+    show.add_css_class("flat");
+    folder.add_suffix(&show);
     folder.add_suffix(&change);
     folder.set_activatable_widget(Some(&change));
     place.add(&folder);
+    let check = adw::ActionRow::builder().title("Problems").subtitle("See whether everything that Selene needs works").build();
+    let look = gtk::Button::builder().label("Check…").valign(gtk::Align::Center).build();
+    check.add_suffix(&look);
+    check.set_activatable_widget(Some(&look));
+    place.add(&check);
+    let gone = adw::ActionRow::builder().title("Delete this VM").subtitle("Windows and every file in it").build();
+    let delete = gtk::Button::builder().label("Delete…").valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+    gone.add_suffix(&delete);
+    gone.set_activatable_widget(Some(&delete));
+    place.add(&gone);
 
     let page = adw::PreferencesPage::new();
     page.add(&hardware);
+    page.add(&games);
     page.add(&graphics);
     page.add(&place);
     let dialog = adw::PreferencesDialog::builder().title("Settings").build();
@@ -83,25 +111,35 @@ pub fn open(ui: &Rc<Ui>) {
             }
         ));
     }
-    update.connect_clicked(glib::clone!(
+    // Each of these goes on outside this dialog.
+    for (button, action) in [(&update, "drivers"), (&change, "choose-vm"), (&show, "folder"), (&capture, "captured"), (&look, "check")] {
+        button.connect_clicked(glib::clone!(
+            #[strong]
+            ui,
+            #[weak]
+            dialog,
+            move |_| {
+                dialog.close();
+                let _ = WidgetExt::activate_action(&ui.window, &format!("win.{action}"), None);
+            }
+        ));
+    }
+    delete.connect_clicked(glib::clone!(
         #[strong]
         ui,
         #[weak]
         dialog,
         move |_| {
             dialog.close();
-            glib::spawn_future_local(update_drivers(ui.clone()));
+            glib::spawn_future_local(delete_vm(ui.clone()));
         }
     ));
-    change.connect_clicked(glib::clone!(
+    full_screen.connect_active_notify(glib::clone!(
         #[strong]
         ui,
-        #[weak]
-        dialog,
-        move |_| {
-            dialog.close();
-            glib::spawn_future_local(choose_vm(ui.clone()));
-        }
+        #[strong(rename_to = dir)]
+        vm.dir,
+        move |switch| ui.store.change(&dir, |memory| memory.full_screen = switch.is_active())
     ));
     // Save once, when the dialog closes, instead of at every click on + or -.
     dialog.connect_closed(glib::clone!(
@@ -136,7 +174,67 @@ pub fn open(ui: &Rc<Ui>) {
     dialog.present(Some(&ui.window));
 }
 
-async fn update_drivers(ui: Rc<Ui>) {
+/// Deletes the VM, after naming everything that is lost with it.
+async fn delete_vm(ui: Rc<Ui>) {
+    let place = format!("--dir={}", ui.dir());
+    if ui.vm.borrow().power != "off" {
+        let dialog = adw::AlertDialog::new(
+            Some("Shut Windows down first"),
+            Some("A running VM can't be deleted. You are asked again before anything is deleted."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("stop", "Shut Down")]);
+        dialog.set_close_response("cancel");
+        if dialog.choose_future(Some(&ui.window)).await != "stop" || !ui.shut_down().await {
+            return;
+        }
+    }
+    let answer = match ui.selene.run(&["remove", "--list", &place], |_| ()).await {
+        Ok(answer) => answer,
+        Err(failure) => return ui.explain("The VM can't be deleted", &failure).await,
+    };
+    let dialog = adw::AlertDialog::new(
+        Some("Delete this VM for good?"),
+        Some(
+            "Windows, its programs and games, and every file you saved in it are lost. Nobody can bring them back. Files on Linux stay as they are.",
+        ),
+    );
+    let lost = adw::PreferencesGroup::new();
+    let size = |path: &str| answer["files"][path].as_u64().unwrap_or(0) as f64 / 1e9;
+    let mut disks = vec![("Windows' disk", std::path::Path::new(&ui.dir()).join("disk.qcow2").display().to_string())];
+    disks.extend(answer["games"].as_str().map(|games| ("Disk for games", games.to_owned())));
+    for (name, path) in disks {
+        let row = adw::ActionRow::builder().title(format!("{name}, {:.1} GB", size(&path))).subtitle(glib::markup_escape_text(&path)).build();
+        lost.add(&row);
+    }
+    let sure = gtk::CheckButton::builder().valign(gtk::Align::Center).build();
+    let agree = adw::ActionRow::builder().title("I need nothing from it any more").activatable_widget(&sure).build();
+    agree.add_prefix(&sure);
+    lost.add(&agree);
+    dialog.set_extra_child(Some(&lost));
+    dialog.add_responses(&[("cancel", "Keep It"), ("delete", "Delete for Good")]);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_response_enabled("delete", false);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    sure.connect_toggled(glib::clone!(
+        #[weak]
+        dialog,
+        move |sure| dialog.set_response_enabled("delete", sure.is_active())
+    ));
+    if dialog.choose_future(Some(&ui.window)).await != "delete" {
+        return;
+    }
+    let dir = ui.dir();
+    match ui.act("Deleting the VM", &["remove", "--yes", &place]).await {
+        Ok(_) => {
+            ui.store.forget(&dir);
+            ui.toast("The VM is deleted");
+        }
+        Err(failure) => ui.explain("The VM wasn't deleted", &failure).await,
+    }
+}
+
+pub async fn update_drivers(ui: Rc<Ui>) {
     let dialog = adw::AlertDialog::new(Some("Update the drivers?"), Some("Windows restarts, so save your work first. This takes a few minutes."));
     dialog.add_responses(&[("cancel", "Cancel"), ("update", "Update and Restart")]);
     dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);

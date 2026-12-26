@@ -19,8 +19,10 @@ pub struct Vm {
     pub stage: Option<String>,
     /// off, starting, running, stopping or paused.
     pub power: String,
-    /// windows, desktop, play or stream: what shows the Windows session now.
+    /// windows, desktop, play, window or stream: what shows the Windows session now.
     pub session: Option<String>,
+    /// Windows ended the session of the single windows, because the last program closed.
+    pub signed_out: bool,
     pub memory: u32,
     pub cpus: u32,
     pub resolution: Vec<u32>,
@@ -53,6 +55,8 @@ pub struct App {
     pub target: String,
     pub icon: Option<String>,
     pub prepared: Option<bool>,
+    /// off, ready, used, unused, closed or replaced. Nothing if it can't be changed.
+    pub gpu: Option<String>,
     pub added: bool,
 }
 
@@ -71,9 +75,12 @@ pub struct Failure {
     pub windows: Vec<String>,
     /// Which session those are in: windows or desktop.
     #[serde(rename = "where")]
-    pub place: String,
+    pub place: Box<str>,
     /// Programs to choose from when a game has several.
     pub programs: Vec<String>,
+    /// It had worked, and ended only later.
+    #[serde(skip)]
+    pub late: bool,
 }
 
 impl Failure {
@@ -171,7 +178,7 @@ impl Selene {
             None => String::new(),
         };
         match (failure, result) {
-            (Some(failure), _) => Err(failure),
+            (Some(failure), result) => Err(Failure { late: result.is_some(), ..failure }),
             (None, Some(value)) => Ok(value),
             (None, None) if said.trim().is_empty() => Err(Failure::new("The selene command stopped before it was done.")),
             (None, None) => Err(Failure::new(said.trim())),
