@@ -120,9 +120,11 @@ fn pipeline(video: &Video) -> Result<gst::Pipeline> {
         &[("rc-mode", "cbr"), ("bitrate", &bitrate), ("bframes", "0"), ("gop-size", "-1"), ("zerolatency", "true"), ("preset", "low-latency-hq")]
     };
     for (name, value) in wishes {
-        // Not every encoder has them all.
-        if element.find_property(name).is_some() {
-            element.set_property_from_str(name, value);
+        // Not every encoder has them all, and some GPUs lack a value, such as the constant bitrate.
+        match element.find_property(name) {
+            Some(property) if gst::glib::Value::deserialize(value, property.value_type()).is_ok() => element.set_property_from_str(name, value),
+            Some(_) => tracing::warn!("{encoder} has no {name}={value} and keeps its default"),
+            None => (),
         }
     }
     Ok(pipeline)

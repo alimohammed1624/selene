@@ -16,6 +16,7 @@ use std::{
     io::{BufRead, Write},
     net::{IpAddr, Ipv4Addr},
     os::fd::AsFd,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -369,9 +370,13 @@ impl Server {
         let (server, key, stats, news) = (self.moonlight.clone(), self.key.clone(), self.stats.clone(), self.news.clone());
         let shown = screen.clone();
         let video = std::thread::Builder::new().name("video".into()).spawn(move || {
-            if let Err(error) = encode::stream(server, &shown, &video, &key, &stats) {
-                let _ = news.send(News::VideoFailed(format!("{error:#}")));
-            }
+            let work = AssertUnwindSafe(|| encode::stream(server, &shown, &video, &key, &stats));
+            let failed = match catch_unwind(work) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(_) => "a fault in the video thread".into(), // what it was is in the log
+            };
+            let _ = news.send(News::VideoFailed(failed));
         })?;
         self.packet.store(about.audio_packet_ms, Relaxed);
         say(
