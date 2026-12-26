@@ -88,4 +88,28 @@ with tempfile.TemporaryDirectory() as place:
     moonlight.pair(selene, server, app)
     assert len(starts) == 3
 
+# Single windows come back after a stream, unless Windows was opened from another place: they would take it back.
+def closes(reason):
+    """What stream says and whether single windows come back when Windows closes the session for this reason."""
+    said, back, events = [], [], iter([{"event": "connected"}, {"event": "lost", "reason": reason, "code": 0}])
+    server = types.SimpleNamespace(port=1, log=None, tell=lambda _order: None, close=lambda: None, next=lambda _seconds: next(events), process=types.SimpleNamespace(poll=lambda: None))
+    app = types.SimpleNamespace(pictures=lambda _size: [], start=lambda *_, **__: types.SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda _time=None: 0))
+    nothing = lambda *_, **__: None
+    fakes = {"Moonlight": lambda _selene: app, "Server": lambda *_: server, "gives_sound": lambda *_: True, "reach_windows": nothing,
+             **dict.fromkeys(("find_server", "check_server", "prepare_sound", "pair"), nothing)}
+    kept = {name: getattr(moonlight, name) for name in fakes}
+    vars(moonlight).update(fakes)
+    machine = types.SimpleNamespace(require=nothing, lock=nothing, locked=types.SimpleNamespace(close=nothing), pid=lambda: 1, path=str, config={"render_node": "gpu", "resolution": [1920, 1080]})
+    selene = types.SimpleNamespace(say=lambda text, *_: said.append(text), Problem=Problem, die_with_parent=None, session_info=lambda _machine: {"mode": "windows"}, take_session=lambda *_: types.SimpleNamespace(close=nothing),
+                                   rdp_answers=lambda *_: True, show_windows=back.append, **dict.fromkeys(("require_desktop", "start_if_off", "ensure_helper", "end_session", "result"), nothing))
+    try:
+        moonlight.stream(selene, machine, types.SimpleNamespace(words=[]))
+    finally:
+        vars(moonlight).update(kept)
+    return any("another place" in text for text in said), bool(back)
+
+
+assert closes(moonlight.ELSEWHERE) == (True, False)
+assert closes(moonlight.DISCONNECTED) == (False, True)
+
 print("setup/moonlight.py: all checks passed")

@@ -314,12 +314,12 @@ def reach_windows(selene, machine):
 
 # How Windows says that a session ended because somebody signed out. A restart and a shutdown look the same.
 SIGNED_OUT = (1, 2, 12)
-ELSEWHERE = (5, 11)             # Windows was opened from another place, or somebody disconnected the session
+ELSEWHERE, DISCONNECTED = 5, 11         # Windows was opened from another place, or somebody disconnected the session
 
 
 def come_back(selene, machine, server, app, reason):
     """Windows closed the session. True once it is there again after a restart or a fault."""
-    if reason in ELSEWHERE:
+    if reason in (ELSEWHERE, DISCONNECTED):
         return False
     selene.say("Windows closed the connection. Waiting to see whether it comes back")
     begin, down = time.monotonic(), reason not in SIGNED_OUT
@@ -374,7 +374,7 @@ def stream(selene, machine, options):
 
     signal.signal(signal.SIGTERM, replace)
     server = window = None
-    signed_out = False
+    signed_out = elsewhere = False
     try:
         sound = gives_sound(selene, machine)
         if not sound:
@@ -409,7 +409,7 @@ def stream(selene, machine, options):
                 if losses > 5:
                     raise selene.Problem(f"Remote Desktop doesn't let Moonlight's server in (code {event['code']:#x}). Details are in {machine.path('stream.log')}", "freerdp")
                 if not come_back(selene, machine, server, window, event["reason"]):
-                    signed_out = event["reason"] in SIGNED_OUT
+                    signed_out, elsewhere = event["reason"] in SIGNED_OUT, event["reason"] == ELSEWHERE
                     break
                 try:
                     machine.wait_reachable()
@@ -429,5 +429,7 @@ def stream(selene, machine, options):
             server.close()
         taken.close()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
+        if elsewhere:               # single windows would take the session back from there
+            selene.say("Windows was opened from another place, so Moonlight closed")
+        elif restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
             selene.show_windows(machine)
