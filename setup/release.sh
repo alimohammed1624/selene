@@ -44,7 +44,7 @@ case $step in
     grep -qx "version = \"${tag#v}\"" client/Cargo.toml || stop "Set the version in client/Cargo.toml and its Cargo.lock to ${tag#v}, and commit them."
     STALL_ONCE=0 scripts/build-kmd.sh; scripts/build-memory.sh
     for file in build/kmd/selene.inf build/memory/selene_memory.inf; do
-      grep -qE "^DriverVer *=.*,${tag#v}\.0\s*$" "$file" || stop "$file has another version. Set DriverVer to today and ${tag#v}.0, and commit it."; done
+      grep -qE "^DriverVer *=.*,${tag#v}\.0\s*$" "$file" || stop "$file has another DriverVer. Set it to $(date +%m/%d/%Y),${tag#v}.0 in src, and commit it."; done
     for part in mesa vulkan-tools d3d; do "scripts/build-$part.sh"; done
     setup/bundle.sh
     mkdir -p "$out"; rm -f "${files[@]}"

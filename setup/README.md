@@ -307,8 +307,8 @@ VM takes now.
 
 This is for the maintainer. The drivers, the client and the program for Moonlight are
 published together under one tag. You need everything to [build](../README.md#build)
-them, and GitHub's `gh`, signed in. First set the new version in `DriverVer` of both drivers
-and in `client/Cargo.toml`, test, and commit. Then:
+them, and GitHub's `gh`, signed in. First give the drivers and the client the new version,
+test, and commit. `build` stops and says where if one has the old version.
 
 ```sh
 setup/release.sh build v0.3.0     # builds all three and commits their checksums
