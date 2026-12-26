@@ -2,7 +2,9 @@
 //! Decides when the memory driver takes memory from Windows and when it frees
 //! it again. All sizes are in bytes and all times in milliseconds.
 //!
-//! - **Free memory** is taken as soon as nothing has asked for more in a while.
+//! - **Free memory** is taken as soon as Windows is idle. While it is busy, the
+//!   memory must have been free for a while: a game that changes levels frees
+//!   gigabytes and needs them again seconds later.
 //! - **Cached files** are only given up while Windows is idle. A running game
 //!   may need them, and finding them costs processor time. If Windows itself
 //!   has to drop cached files to make room, the driver frees memory for them.
@@ -21,6 +23,8 @@ pub const CHUNK: u64 = 32 * MIB;
 
 /// How long to take nothing after Windows needed memory back.
 const CALM: u64 = 10_000;
+/// How long memory must have been free before it is taken from a busy Windows.
+const SETTLED: u64 = 30_000;
 /// The time between two chunks of free memory, which makes about 2 GB a second.
 const TAKE_PAUSE: u32 = 15;
 /// The same for chunks that have to be searched for.
@@ -78,6 +82,8 @@ pub struct Policy {
     /// How much was freed last, and until when Windows counts as busy with it.
     surge: u64,
     calm_from: u64,
+    /// Since when more than the reserve was free all the time.
+    free_since: Option<u64>,
     take_from: u64,
     search_from: u64,
     /// When the measurement of processor use began, and `Reading::idle` then.
@@ -98,6 +104,7 @@ impl Policy {
             floor: reserve / 2,
             surge: 0,
             calm_from: 0,
+            free_since: None,
             take_from: 0,
             search_from: 0,
             sample: None,
@@ -110,6 +117,8 @@ impl Policy {
     /// can be freed, and `low` is Windows' own alarm.
     pub fn next(&mut self, now: u64, reading: &Reading, held: u64, low: bool) -> (Step, u32) {
         self.watch_processors(now, reading.idle);
+        let plenty = reading.free >= self.reserve.saturating_add(CHUNK);
+        self.free_since = if plenty { self.free_since.or(Some(now)) } else { None };
         // Windows documents the size of its answer, not the fields. If they ever
         // move, hold nothing.
         let sane = reading.available <= self.total && reading.committed <= reading.limit;
@@ -132,8 +141,8 @@ impl Policy {
         if spare && promised && now >= self.calm_from {
             // A busy Windows fills free memory with files that it may need again.
             let idle = self.quiet >= IDLE_AFTER;
-            let free = idle || reading.free >= self.reserve.saturating_add(CHUNK);
-            if free && now >= self.take_from {
+            let settled = self.free_since.is_some_and(|since| now.saturating_sub(since) >= SETTLED);
+            if (idle || settled) && now >= self.take_from {
                 return (Step::Take, TAKE_PAUSE);
             }
             if idle && now >= self.search_from {
@@ -339,11 +348,31 @@ mod tests {
         }
         // Each time that the driver has to free memory it frees more.
         assert!(windows.least >= GIB / 2);
-        // When the program ends, its memory goes back within half a minute.
+        // When the program ends, its memory goes back, although others are busy.
         windows.used = 2 * GIB;
         windows.committed = 2 * GIB;
-        windows.run(30_000, 0);
+        windows.run(40_000, 0);
         assert!(windows.held > 10 * GIB);
+    }
+
+    #[test]
+    fn a_level_change_leaves_the_memory_with_the_game() {
+        for gap in [200, 1000, 5000, 20_000] {
+            let mut windows = Windows::new(16);
+            windows.busy = true;
+            windows.used = 11 * GIB;
+            windows.committed = 11 * GIB;
+            windows.run(120_000, 0);
+            let (held, freed) = (windows.held, windows.freed);
+            for _ in 0..4 {
+                // The level goes, and the next one takes its place after a while.
+                windows.used -= 6 * GIB;
+                windows.run(gap, 0);
+                windows.run(6 * 1024 / 4, 4 * MIB);
+                windows.run(45_000, 0);
+            }
+            assert_eq!((windows.held, windows.freed), (held, freed), "{gap} ms");
+        }
     }
 
     #[test]
@@ -401,9 +430,10 @@ mod tests {
         let mut policy = Policy::new(16 * GIB, 8);
         let good =
             Reading { available: 8 * GIB, free: 8 * GIB, committed: 12 * GIB, limit: 32 * GIB, ..Default::default() };
-        assert_eq!(policy.next(0, &good, 8 * GIB, false).0, Step::Take);
+        assert_eq!(policy.next(0, &good, 8 * GIB, false).0, Step::Rest);
+        assert_eq!(policy.next(SETTLED, &good, 8 * GIB, false).0, Step::Take);
         for bad in [Reading { available: 17 * GIB, ..good }, Reading { limit: GIB, ..good }] {
-            assert_eq!(policy.next(0, &bad, 8 * GIB, false).0, Step::Free(8 * GIB));
+            assert_eq!(policy.next(SETTLED, &bad, 8 * GIB, false).0, Step::Free(8 * GIB));
         }
     }
 
@@ -416,6 +446,6 @@ mod tests {
         assert_eq!(policy.next(1, &reading, 6 * GIB, true).0, Step::Free(4 * GIB));
         assert_eq!(policy.next(2, &reading, 0, true).0, Step::Rest);
         assert_eq!(policy.next(3, &reading, 0, false).0, Step::Rest);
-        assert_eq!(policy.next(20_000, &reading, 0, false).0, Step::Take);
+        assert_eq!(policy.next(SETTLED, &reading, 0, false).0, Step::Take);
     }
 }

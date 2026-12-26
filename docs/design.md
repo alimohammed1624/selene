@@ -549,6 +549,9 @@ they are touched.
 - **An eighth of the memory stays available**, between 1 and 2 GB. When half of that is
   used, the driver frees as much again, then twice as much, and so on. It then takes
   nothing for 10 s.
+- **A busy Windows keeps new free memory for 30 s.** A game that changes levels frees
+  gigabytes and needs them again a second later. The driver used to take them in between,
+  so each level had to fetch its memory from Linux again. An idle Windows doesn't wait.
 - **It looks often enough.** Programs were seen touching 36 GB of new memory a second.
   The driver works out when the reserve could be used up at 48 GB/s and looks again before.
   Windows' own low-memory event is too late for this, and serves as a second alarm.
