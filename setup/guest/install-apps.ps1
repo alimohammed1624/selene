@@ -1,12 +1,12 @@
 # Installs the helper that lists and opens programs for the client: compiles
-# selene-apps.cs and selene-mouse.cs, lets Remote Desktop show single programs, and starts the helper
-# and its part for the mouse whenever the user signs in. Safe to run again.
+# selene-apps.cs, selene-mouse.cs and selene-programs.cs, lets Remote Desktop show single programs, and
+# starts the helper and its part for the mouse whenever the user signs in. Safe to run again.
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $env:ProgramFiles 'Selene'
 $program = Join-Path $folder 'selene-apps.exe'
 $new = Join-Path $folder 'selene-apps.new.exe'
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$output = & $compiler /nologo /optimize /target:winexe "/out:$new" /r:System.Web.Extensions.dll (Join-Path $folder 'selene-apps.cs') (Join-Path $folder 'selene-mouse.cs') 2>&1
+$output = & $compiler /nologo /optimize /target:winexe "/out:$new" /r:System.Web.Extensions.dll (Join-Path $folder 'selene-apps.cs') (Join-Path $folder 'selene-mouse.cs') (Join-Path $folder 'selene-programs.cs') 2>&1
 if ($LASTEXITCODE) { throw "The helper could not be compiled: $output" }
 
 $task = 'Selene apps'

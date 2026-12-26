@@ -66,6 +66,9 @@ drivers.
 
 ## Use it
 
+**Most people need only [the Selene window](#open-programs-from-linux).** These commands
+do the same in a terminal, and a few more things:
+
 | Command | What it does |
 | --- | --- |
 | `open PROGRAM` | Opens a Windows program in its own window, or a game for playing |
@@ -77,12 +80,15 @@ drivers.
 | `stream` | The same in the [Moonlight](#play-in-moonlight) app. `stream PROGRAM` opens a program or game in it |
 | `play --window` | Restarts Windows with its own screen in a window that captures the mouse |
 | `install-steam` | Downloads Steam from Valve and installs it. You sign in yourself |
-| `game PATH` | Adds DXVK and vkd3d-proton to a game's folder in Windows, so that DirectX uses your GPU. `--undo` removes them |
+| `gpu PROGRAM` | Lets a program [use your GPU](#programs-with-your-gpu). `--status` shows whether it does, `--undo` puts its folder back |
+| `game PATH` | The same for the folder of a game that isn't on the list |
+| `browse FOLDER` | Lists the programs in a folder in Windows. `--running` lists those that are open |
+| `check` | Looks for everything that can keep Selene from working |
 | `start`, `stop`, `status` | What they say. `stop --force` cuts the power |
 | `use DIR` | Makes this VM the one that all commands use without `--dir` |
 | `install`, `uninstall` | Adds `selene` to `~/.local/bin` and your application menu, or removes it. It never replaces files that aren't its own |
 | `update-drivers` | Installs the drivers again. After `git pull`, this installs newer ones if there are any |
-| `remove` | Lists the VM's files and deletes them after asking |
+| `remove` | Lists the VM's files and deletes them after asking. `--list` only lists them |
 
 Without a desktop session, for example over SSH, `create`, `start` and `stop`
 still work. For scripts, every command accepts `--json`.
@@ -93,9 +99,18 @@ keeps running and `stop` names the program.
 ## Open programs from Linux
 
 `selene` without a command opens [the Selene window](../client/README.md).
-Search for a program and press Enter. Right-click one to pin it. **Settings** in the
-menu changes memory and processors, updates the drivers, and picks another VM. If
-you made your VM before this window existed, choose **I Already Have a VM**.
+Search for a program and press Enter. If you made your VM before this window existed,
+choose **I Already Have a VM**.
+
+| You want to | In the window |
+| --- | --- |
+| Pin a program, open it on the Windows desktop, or let it use your GPU | Right-click it, or press Shift+F10 |
+| Add a program that isn't listed | Menu, **Add a Program**: look through Windows' folders, pick one that is open there, or type its path |
+| Start Windows, shut it down, or see how much memory it takes | The button with the moon |
+| Turn the view with the mouse in a game | **Play in Moonlight**, or **Captured mouse** in the settings |
+| Change memory, processors and picture size, or use the whole screen | Menu, **Settings** |
+| Find out why something doesn't work | **Settings**, **Problems**, **Check** |
+| Update the drivers, choose another VM, or delete this one | **Settings** |
 
 - **The first program takes about half a minute** if Windows is off. The next ones
   open in 2 to 3 seconds.
@@ -107,6 +122,26 @@ you made your VM before this window existed, choose **I Already Have a VM**.
   button with the moon.
 - **Windows' question about administrator rights fills the screen** until you
   answer it.
+
+### Programs with your GPU
+
+Windows programs draw with the processor unless they are set up for your graphics card.
+Right-click one and choose **Use Your GPU**, or run `selene gpu PROGRAM`. This adds
+[DXVK](https://github.com/doitsujin/dxvk) and
+[vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) to the program's folder
+in Windows. Choose it again to undo it.
+
+- **It works for 64-bit programs that use DirectX 11 or 12.** Selene says so when a
+  program has 32 bits, shows no sign of DirectX 11 or 12, or lies in a folder that can't be
+  changed or that other programs share. It then adds nothing.
+- **Programs that also draw with Direct2D may not open any more**, like Paint.NET 5.2. Selene
+  warns before it adds the files, and offers to remove them when a program closes at once.
+- **Windows' own programs and Store apps** don't offer it. Windows protects their folders.
+- **The mark on the program tells what was measured.** A filled "GPU" means that Windows
+  counted GPU time for it when it was last open. An outlined one means that it wasn't opened
+  since. "GPU !" means that it didn't use the GPU, or that an update replaced the files.
+- **Programs in the same folder share the files**, so they are all set up together.
+- **Close the program before you undo it.** Windows doesn't let anyone delete files in use.
 
 ## Play games
 
@@ -290,8 +325,8 @@ VM takes now.
   **Open on the Windows Desktop**.
 - **Tested on one computer** with an AMD Radeon 8060S, QEMU 11.2 and an English
   ISO. NVIDIA, Intel, other languages and other Linux distributions are untested.
-- **The Windows desktop is drawn by the CPU.** Only Vulkan programs, and DirectX
-  games prepared with `selene game`, use your GPU.
+- **The Windows desktop is drawn by the CPU.** Only Vulkan programs, and DirectX 11 and 12
+  programs that you [set up for it](#programs-with-your-gpu), use your GPU.
 - **`play` sends mouse positions, not movement.** Use `stream` or `play --window` for
   games that turn the view with the mouse.
 - **`stream`** was tested with Moonlight 6.2.0 on an AMD GPU. Intel and NVIDIA GPUs are

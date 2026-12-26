@@ -1,9 +1,12 @@
 //! Selene's desktop client: opens Windows programs from the VM as windows on the
 //! Linux desktop. Everything about the VM itself is done by `setup/selene`.
 
+mod add;
 mod backend;
+mod gpu;
 mod library;
 mod moon;
+mod problems;
 mod settings;
 mod setup;
 mod store;

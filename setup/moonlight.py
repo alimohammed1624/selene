@@ -38,7 +38,7 @@ def find_server(selene):
     try:
         release = json.loads((selene.HERE / "stream-release.json").read_text())
     except OSError:
-        raise selene.Problem("The part that talks to Moonlight isn't built yet. Build it with: stream/build.sh", "no-server") from None
+        raise selene.Problem("The part that talks to Moonlight isn't built yet.", "no-server", hint="Build it with: stream/build.sh") from None
     server = selene.xdg("XDG_CACHE_HOME", ".cache") / f"selene/stream-{release['sha256'][:16]}"
     if not server.is_file():
         server.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,7 @@ def check_server(selene, server, gpu):
         if library:
             raise selene.Problem(f"Moonlight needs a library that is missing: {library[1]}. Install the package {package(library[1])}.", "missing-part", part=library[1]) from None
         if version := re.search(r"version [`'](GLIBC\S+)'", answer.stderr):
-            raise selene.Problem(f"The part that talks to Moonlight needs a newer Linux system ({version[1]}). You can build it yourself with: stream/build.sh", "missing-part") from None
+            raise selene.Problem(f"The part that talks to Moonlight needs a newer Linux system ({version[1]}).", "missing-part", hint="You can build it yourself with: stream/build.sh") from None
         raise selene.Problem(f"The part that talks to Moonlight doesn't start:\n{answer.stderr.strip() or answer.returncode}", "missing-part") from None
     if found["event"] == "error":
         raise selene.Problem(f"The part that talks to Moonlight doesn't start: {found['text']}", "missing-part")
@@ -69,8 +69,8 @@ def check_server(selene, server, gpu):
         raise selene.Problem(f"A part of GStreamer is missing. Install the package {package(part)}.", "missing-part", part=part)
     if not found["codecs"]:
         raise selene.Problem("Your GPU can't encode video for Moonlight (H.264 or H.265), or a package for that is missing. "
-                             f"You need {package('videoparsersbad')}, and a graphics driver with video encoding: on Fedora that is mesa-va-drivers-freeworld from RPM Fusion. "
-                             "\"selene play\" works without it.", "no-encoder")
+                             f"You need {package('videoparsersbad')}, and a graphics driver with video encoding: on Fedora that is mesa-va-drivers-freeworld from RPM Fusion.", "no-encoder",
+                             hint="\"selene play\" works without it.")
 
 
 class Moonlight:
@@ -318,7 +318,7 @@ def speakers(selene, machine):
 def reach_windows(selene, machine):
     """How the server gets to Windows: the same session as in "selene play"."""
     if not selene.rdp_answers(machine):
-        raise selene.Problem("Remote Desktop doesn't answer in the VM. Try: selene status", "no-answer")
+        raise selene.Problem("Remote Desktop doesn't answer in the VM.", "no-answer", hint="Try: selene check")
     arguments = [*selene.session_arguments(machine, "selene-stream"), "/audio-mode:server"]
     return {"session": {"arguments": arguments, "mouse": "mouse.sock"}}
 
@@ -402,7 +402,7 @@ def stream(selene, machine, options):
             event = server.next(0.3)
             # Moonlight closes by itself when the user leaves. After a fault it shows a message and stays.
             if over and time.monotonic() - over > 5:
-                raise selene.Problem("The connection between Moonlight and Windows broke. Windows is still running. Try again with: selene stream", "stream-lost")
+                raise selene.Problem("The connection between Moonlight and Windows broke. Windows is still running.", "stream-lost", hint="Try again with: selene stream")
             if not event:
                 continue
             if event["event"] in ("started", "ended"):

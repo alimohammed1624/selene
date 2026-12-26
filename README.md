@@ -77,12 +77,15 @@ selene
 
 - **Programs open in their own windows** on your Linux desktop, several at once,
   with sound and a shared clipboard. Selene starts Windows when it is off.
+- **Any 64-bit program with DirectX 11 or 12 can use your GPU.** Right-click it and
+  choose **Use Your GPU**. Selene then shows whether it really does.
 - **Games open for playing**, with your GPU and gamepad. Selene finds your Steam
   games and prepares DirectX ones after telling you.
 - **Or play in [Moonlight](https://moonlight-stream.org).** One button, or `selene stream`,
   opens Windows in the Moonlight app on the same computer, already paired. See
   [the setup guide](setup/README.md#play-in-moonlight).
-- **It can also set up Windows for you**, instead of the `create` command above.
+- **It can also set up Windows for you**, instead of the `create` command above, and
+  everyday things like settings, driver updates and a check for problems are in it too.
 
 <p align="center">
   <img src="client/assets/windows-apps.png" width="800" alt="Notepad, Calculator and File Explorer from Windows in their own windows beside each other on a Linux desktop">

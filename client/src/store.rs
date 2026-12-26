@@ -14,6 +14,10 @@ pub struct Memory {
     pub pinned: Vec<String>,
     pub recent: Vec<String>,
     pub as_is: Vec<String>,
+    /// The user has read what "Use Your GPU" does.
+    pub gpu_explained: bool,
+    /// Whether the desktop and games open on the whole screen.
+    pub full_screen: bool,
 }
 
 impl Memory {
@@ -58,6 +62,11 @@ impl Store {
         if let Err(error) = self.save() {
             glib::g_warning!("selene", "{} could not be saved: {error}", self.path.display());
         }
+    }
+
+    /// Forgets a VM that is gone.
+    pub fn forget(&self, vm: &str) {
+        self.change(vm, |memory| *memory = Memory::default());
     }
 
     fn save(&self) -> std::io::Result<()> {

@@ -12,7 +12,9 @@ use gtk::{gio, glib};
 use serde::Deserialize;
 
 use crate::{
+    add,
     backend::{App, Event, Failure, Selene, Vm},
+    gpu,
     library::{Library, spinner},
     moon::Moon,
     settings, setup,
@@ -31,7 +33,7 @@ pub struct Ui {
     banner: adw::Banner,
     activities: gtk::Box,
     state: State,
-    store: Store,
+    pub store: Store,
     apps: RefCell<Vec<App>>,
     apps_known: Cell<bool>,
     /// Programs that are being opened, so that a double click opens one.
@@ -41,6 +43,8 @@ pub struct Ui {
     lost: Cell<bool>,
     /// Commands of this client that end or replace a session on purpose.
     changing: Cell<u32>,
+    /// The user has cut the power, so a command that was starting Windows fails as expected.
+    pub cut: Cell<bool>,
     pub setup: setup::Setup,
 }
 
@@ -53,6 +57,7 @@ struct State {
     about: gtk::Label,
     start: gtk::Button,
     stop: gtk::Button,
+    force: gtk::Button,
     desktop: gtk::Button,
     moonlight: gtk::Button,
     windows: gtk::Button,
@@ -74,6 +79,7 @@ impl State {
         let state = Self {
             start: row("Start", "win.start"),
             stop: row("Shut Down", "win.stop"),
+            force: row("Cut the Power…", "win.force"),
             desktop: row("Open the Windows Desktop", "win.desktop"),
             moonlight: row("Play in Moonlight", "win.moonlight"),
             windows: row("Show Open Programs", "win.windows"),
@@ -96,7 +102,7 @@ impl State {
         text.append(&state.about);
         list.append(&text);
         let popover = gtk::Popover::builder().child(&list).build();
-        for button in [&state.start, &state.desktop, &state.moonlight, &state.windows, &state.stop] {
+        for button in [&state.start, &state.desktop, &state.moonlight, &state.windows, &state.stop, &state.force] {
             button.connect_clicked(glib::clone!(
                 #[weak]
                 popover,
@@ -124,6 +130,7 @@ impl State {
         let shown = match vm.session.as_deref() {
             Some("windows") => "\nPrograms open in their own windows.",
             Some("desktop" | "play") => "\nThe Windows desktop is open.",
+            Some("window") => "\nWindows is open in its own window.",
             Some("stream") => "\nWindows is open in Moonlight.",
             _ => "",
         };
@@ -135,6 +142,8 @@ impl State {
         let on = vm.power == "running";
         self.start.set_visible(matches!(vm.power.as_str(), "off" | "paused"));
         self.stop.set_visible(on || vm.power == "starting" || vm.power == "paused");
+        // Only for a Windows that hangs.
+        self.force.set_visible(matches!(vm.power.as_str(), "starting" | "stopping"));
         self.windows.set_visible(on && vm.session.as_deref() != Some("windows"));
         self.desktop.set_visible(vm.power != "stopping");
         self.moonlight.set_visible(vm.power != "stopping" && vm.session.as_deref() != Some("stream"));
@@ -216,6 +225,7 @@ pub fn open(app: &adw::Application) {
             refreshing: Cell::new(false),
             lost: Cell::new(false),
             changing: Cell::new(0),
+            cut: Cell::new(false),
             setup,
         }
     });
@@ -244,6 +254,15 @@ pub fn open(app: &adw::Application) {
     ui.watch();
 }
 
+/// What ended when a command stops long after it had worked.
+fn ended(arguments: &[&str]) -> &'static str {
+    if arguments.iter().any(|argument| matches!(*argument, "stream" | "--moonlight")) {
+        "The Moonlight stream ended"
+    } else {
+        "The connection to Windows ended"
+    }
+}
+
 impl Ui {
     fn add_actions(self: &Rc<Self>) {
         let plain = |name: &str, run: fn(&Rc<Ui>)| {
@@ -256,12 +275,29 @@ impl Ui {
             self.window.add_action(&action);
         };
         plain("start", |ui| ui.command("Starting Windows", "Windows didn't start", &["start"]));
-        plain("stop", Ui::stop);
-        plain("desktop", |ui| ui.command("Opening the Windows desktop", "The desktop didn't open", &["connect"]));
+        plain("stop", |ui| {
+            let ui = ui.clone();
+            glib::spawn_future_local(async move { ui.shut_down().await });
+        });
+        plain("restart", Ui::restart);
+        plain("force", Ui::ask_to_cut_power);
+        plain("desktop", |ui| {
+            let arguments: &[&str] = if ui.full_screen() { &["connect", "--full-screen"] } else { &["connect"] };
+            ui.command("Opening the Windows desktop", "The desktop didn't open", arguments);
+        });
+        plain("captured", Ui::open_captured);
+        plain("check", Ui::check);
+        plain("folder", Ui::open_folder);
+        plain("drivers", |ui| {
+            glib::spawn_future_local(settings::update_drivers(ui.clone()));
+        });
+        plain("choose-vm", |ui| {
+            glib::spawn_future_local(settings::choose_vm(ui.clone()));
+        });
         plain("moonlight", |ui| ui.command("Opening Windows in Moonlight", "Moonlight didn't open", &["stream"]));
         plain("windows", |ui| ui.command("Showing open programs", "The programs can't be shown", &["windows"]));
         plain("refresh", |ui| ui.refresh_apps(true));
-        plain("add", Ui::ask_for_program);
+        plain("add", add::open);
         plain("steam", Ui::install_steam);
         plain("settings", settings::open);
         plain("search", |ui| {
@@ -279,6 +315,8 @@ impl Ui {
                 .issue_url("https://github.com/alimohammed1624/selene/issues")
                 .license_type(gtk::License::MitX11)
                 .build();
+            let licences = glib::markup_escape_text(include_str!("../LICENSES.txt"));
+            about.add_legal_section("Rust libraries in this program", None, gtk::License::Custom, Some(&licences));
             about.present(Some(&ui.window));
         });
         let with_app = |name: &str, run: fn(&Rc<Ui>, &str)| {
@@ -301,8 +339,9 @@ impl Ui {
             ui.store.change(&ui.dir(), |memory| memory.toggle_pin(id));
             ui.draw_apps();
         });
-        with_app("prepare", |ui, id| ui.prepare(id, id, None));
-        with_app("undo", Ui::undo);
+        with_app("gpu-on", Ui::use_gpu);
+        with_app("gpu-off", Ui::stop_gpu);
+        with_app("guide", Ui::guide);
         with_app("forget", |ui, id| ui.change_apps("Removing the program", "The program is still on the list", &["forget", id]));
     }
 
@@ -310,12 +349,20 @@ impl Ui {
         self.vm.borrow().dir.clone()
     }
 
-    fn app(&self, id: &str) -> Option<App> {
+    pub fn app(&self, id: &str) -> Option<App> {
         self.apps.borrow().iter().find(|app| app.id == id).cloned()
     }
 
     pub fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        self.show_toast(adw::Toast::builder().title(text).use_markup(false).build());
+    }
+
+    pub fn show_toast(&self, toast: adw::Toast) {
+        self.toasts.add_toast(toast);
+    }
+
+    fn full_screen(&self) -> bool {
+        self.store.get(&self.dir()).full_screen
     }
 
     // --- State -------------------------------------------------------------
@@ -358,7 +405,7 @@ impl Ui {
         }
         let was = |power: &str| old.power == power;
         // Windows that vanish on their own can be brought back.
-        let lost = old.session.as_deref() == Some("windows") && vm.session.is_none() && vm.power == "running" && was("running");
+        let lost = old.session.as_deref() == Some("windows") && vm.session.is_none() && !vm.signed_out && vm.power == "running" && was("running");
         if lost && self.changing.get() == 0 {
             self.lost.set(true);
         } else if vm.session.is_some() || vm.power != "running" {
@@ -391,7 +438,7 @@ impl Ui {
     }
 
     /// Shows the programs of the last look into Windows.
-    fn load_apps(self: &Rc<Self>) {
+    pub fn load_apps(self: &Rc<Self>) {
         let (ui, dir) = (self.clone(), self.dir());
         glib::spawn_future_local(async move {
             match ui.selene.run(&["apps", &format!("--dir={dir}")], |_| ()).await {
@@ -457,7 +504,7 @@ impl Ui {
         let dialog = adw::AlertDialog::new(
             Some(&format!("Prepare {} for your GPU?", app.name)),
             Some(
-                "Selene puts DXVK and vkd3d-proton beside the game's program, so that DirectX draws with your graphics card. This is needed once. You can undo it from the game's menu.",
+                "Selene puts DXVK and vkd3d-proton beside the game's program, so that DirectX draws with your graphics card. This is needed once. You can undo it in the game's menu.",
             ),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("as-is", "Open Without"), ("prepare", "Prepare and Open")]);
@@ -488,6 +535,9 @@ impl Ui {
             let title = format!("Opening {}", app.name);
             let mut arguments = vec!["open", app.id.as_str()];
             arguments.extend(options.iter().map(String::as_str));
+            if ui.full_screen() && !arguments.contains(&"--moonlight") {
+                arguments.push("--full-screen");
+            }
             let answer = ui.act_with(&title, &arguments, |event| {
                 if let Event::Result(answer) = event {
                     ui.opening.borrow_mut().remove(&app.id);
@@ -498,9 +548,12 @@ impl Ui {
                     ui.library.search.set_text("");
                     // A game was perhaps prepared just now.
                     ui.load_apps();
+                    if gpu::is_on(&app) || app.is_game() && !options.iter().any(|option| option == "--as-is") {
+                        ui.look_at_gpu(&app);
+                    }
                     if answer["window"].is_null() && !app.is_game() {
                         ui.toast(&format!("{} has not shown a window yet", app.name));
-                    } else if matches!(answer["where"].as_str(), Some("desktop" | "play" | "stream")) && !app.is_game() {
+                    } else if matches!(answer["where"].as_str(), Some("desktop" | "play" | "stream" | "window")) && !app.is_game() {
                         ui.toast(&format!("{} is open on the Windows desktop", app.name));
                     }
                 }
@@ -509,15 +562,17 @@ impl Ui {
             ui.opening.borrow_mut().remove(&app.id);
             let Err(failure) = answer else { return };
             if failure.is("several-programs") {
-                ui.choose_program(&app, &failure.programs).await;
+                ui.choose_program(&app, &failure.programs, Some(options)).await;
             } else {
-                ui.explain(&format!("{} didn't open", app.name), &failure).await;
+                let title = if failure.late { ended(&arguments).to_owned() } else { format!("{} didn't open", app.name) };
+                ui.explain(&title, &failure).await;
             }
         });
     }
 
     /// Some games come with several programs. Only the user knows which one draws.
-    async fn choose_program(self: &Rc<Self>, app: &App, programs: &[String]) {
+    /// `then_open` has the options to open it with afterwards, if that was asked for.
+    async fn choose_program(self: &Rc<Self>, app: &App, programs: &[String], then_open: Option<Vec<String>>) {
         let dialog = adw::AlertDialog::new(
             Some("Which program is the game?"),
             Some(&format!("{} has several programs. Choose the one that shows the game itself, not its launcher.", app.name)),
@@ -546,45 +601,30 @@ impl Ui {
             first.get_or_insert(check);
         }
         dialog.set_extra_child(Some(&group));
-        dialog.add_responses(&[("cancel", "Cancel"), ("prepare", "Prepare and Open")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("prepare", if then_open.is_some() { "Prepare and Open" } else { "Prepare" })]);
         dialog.set_response_appearance("prepare", adw::ResponseAppearance::Suggested);
         dialog.set_close_response("cancel");
         if dialog.choose_future(Some(&self.window)).await == "prepare" {
             let program = chosen.borrow().clone();
-            self.prepare(&app.id, &program, Some(&app.id));
+            self.prepare(app, &program, then_open);
         }
     }
 
     /// Adds the DirectX layers. `path` is the game's ID or one of its programs.
-    fn prepare(self: &Rc<Self>, id: &str, path: &str, then_open: Option<&str>) {
-        let Some(app) = self.app(id) else { return };
-        let (ui, path, then_open) = (self.clone(), path.to_owned(), then_open.map(str::to_owned));
+    pub fn prepare(self: &Rc<Self>, app: &App, path: &str, then_open: Option<Vec<String>>) {
+        let (ui, app, path) = (self.clone(), app.clone(), path.to_owned());
         glib::spawn_future_local(async move {
             match ui.act(&format!("Preparing {}", app.name), &["game", &path]).await {
                 Ok(_) => {
                     ui.store.change(&ui.dir(), |memory| memory.as_is.retain(|old| *old != app.id));
                     ui.load_apps();
                     match then_open {
-                        Some(id) => ui.open_with(&id, &[]),
-                        None => ui.toast(&format!("{} now uses your GPU", app.name)),
+                        Some(options) => ui.open_with(&app.id, &options.iter().map(String::as_str).collect::<Vec<_>>()),
+                        None => ui.toast(&format!("{} is set up for your GPU", app.name)),
                     }
                 }
-                Err(failure) if failure.is("several-programs") => ui.choose_program(&app, &failure.programs).await,
+                Err(failure) if failure.is("several-programs") => ui.choose_program(&app, &failure.programs, then_open).await,
                 Err(failure) => ui.explain(&format!("{} can't be prepared", app.name), &failure).await,
-            }
-        });
-    }
-
-    fn undo(self: &Rc<Self>, id: &str) {
-        let Some(app) = self.app(id) else { return };
-        let ui = self.clone();
-        glib::spawn_future_local(async move {
-            match ui.act(&format!("Undoing the preparation of {}", app.name), &["game", &app.id, "--undo"]).await {
-                Ok(_) => {
-                    ui.load_apps();
-                    ui.toast(&format!("The files of {} are as they were", app.name));
-                }
-                Err(failure) => ui.explain("The preparation can't be undone", &failure).await,
             }
         });
     }
@@ -601,57 +641,10 @@ impl Ui {
         });
     }
 
-    fn ask_for_program(self: &Rc<Self>) {
-        if !self.vm.borrow().ready() {
-            return;
-        }
-        let dialog = adw::AlertDialog::new(
-            Some("Add a program"),
-            Some("Give the program's place in Windows. In Windows' file manager, right-click it and choose \"Copy as path\"."),
-        );
-        let path = adw::EntryRow::builder().title("Path, like C:\\Tools\\editor.exe").activates_default(true).build();
-        let name = adw::EntryRow::builder().title("Name (optional)").activates_default(true).build();
-        let game = adw::SwitchRow::builder().title("This is a game").subtitle("Opens with your GPU and gamepad").build();
-        let group = adw::PreferencesGroup::new();
-        group.add(&path);
-        group.add(&name);
-        group.add(&game);
-        dialog.set_extra_child(Some(&group));
-        dialog.add_responses(&[("cancel", "Cancel"), ("add", "Add")]);
-        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("add", false);
-        dialog.set_default_response(Some("add"));
-        dialog.set_close_response("cancel");
-        path.connect_changed(glib::clone!(
-            #[weak]
-            dialog,
-            move |path| dialog.set_response_enabled("add", !path.text().trim().is_empty())
-        ));
-        dialog.set_focus(Some(&path));
-        let ui = self.clone();
-        glib::spawn_future_local(async move {
-            if dialog.choose_future(Some(&ui.window)).await != "add" {
-                return;
-            }
-            // Windows puts the path it copies in quotes.
-            let (path, name) = (path.text().trim().trim_matches('"').to_owned(), name.text().trim().to_owned());
-            let mut arguments = vec!["add"];
-            let named = format!("--name={name}");
-            if !name.is_empty() {
-                arguments.push(&named);
-            }
-            if game.is_active() {
-                arguments.push("--game");
-            }
-            arguments.extend(["--", &path]);
-            match ui.act("Adding the program", &arguments).await {
-                Ok(_) => {
-                    ui.load_apps();
-                    ui.toast("Added");
-                }
-                Err(failure) => ui.explain("The program wasn't added", &failure).await,
-            }
-        });
+    /// A program was added. Show where it went, and let the user open it.
+    pub fn added(&self, id: &str) {
+        let toast = adw::Toast::builder().title("Added to the list").button_label("Open").action_name("win.open");
+        self.show_toast(toast.action_target(&id.to_variant()).build());
     }
 
     fn install_steam(self: &Rc<Self>) {
@@ -679,51 +672,108 @@ impl Ui {
 
     // --- Commands ------------------------------------------------------------
 
-    fn command(self: &Rc<Self>, title: &'static str, failed: &'static str, arguments: &'static [&'static str]) {
-        let ui = self.clone();
+    fn command(self: &Rc<Self>, title: &'static str, failed: &'static str, arguments: &[&'static str]) {
+        let (ui, arguments) = (self.clone(), arguments.to_vec());
         glib::spawn_future_local(async move {
-            if let Err(failure) = ui.act(title, arguments).await {
-                ui.explain(failed, &failure).await;
+            if let Err(failure) = ui.act(title, &arguments).await {
+                ui.explain(if failure.late { ended(&arguments) } else { failed }, &failure).await;
             }
         });
     }
 
-    fn stop(self: &Rc<Self>) {
+    /// Shuts Windows down. False if it is still running afterwards.
+    pub async fn shut_down(self: &Rc<Self>) -> bool {
         // The user means the VM they see now, even if another one is chosen meanwhile.
+        let (ui, dir) = (self, format!("--dir={}", self.dir()));
+        let Err(failure) = ui.act("Shutting Windows down", &["stop", &dir]).await else { return true };
+        let open = failure.is("programs-open");
+        let text = if open {
+            format!(
+                "Still open: {}. A program may be asking about unsaved work.\n\nClose them and shut down again, or cut the power and lose what isn't saved.",
+                failure.windows.join(", ")
+            )
+        } else {
+            format!("{}\n\nCutting the power loses what isn't saved.", failure.text)
+        };
+        let dialog = adw::AlertDialog::new(Some("Windows is still running"), Some(&text));
+        dialog.add_response("cancel", "Keep Running");
+        // Their questions may be on a screen that isn't shown right now.
+        let on_desktop = &*failure.place == "desktop";
+        let session = ui.vm.borrow().session.clone();
+        if open && on_desktop != matches!(session.as_deref(), Some("desktop" | "play" | "stream" | "window")) || open && session.is_none() {
+            dialog.add_response("show", "Show Them");
+        }
+        dialog.add_response("force", "Cut the Power");
+        dialog.set_response_appearance("force", adw::ResponseAppearance::Destructive);
+        dialog.set_close_response("cancel");
+        match dialog.choose_future(Some(&ui.window)).await.as_str() {
+            "show" => {
+                let _ = WidgetExt::activate_action(&ui.window, if on_desktop { "win.desktop" } else { "win.windows" }, None);
+            }
+            "force" => return ui.cut_power(&dir).await,
+            _ => (),
+        }
+        false
+    }
+
+    async fn cut_power(self: &Rc<Self>, dir: &str) -> bool {
+        self.cut.set(true);
+        let answer = self.act("Cutting the power", &["stop", "--force", dir]).await;
+        if let Err(failure) = &answer {
+            self.explain("Windows is still running", failure).await;
+        }
+        answer.is_ok()
+    }
+
+    /// For a Windows that hangs while it starts or shuts down.
+    fn ask_to_cut_power(self: &Rc<Self>) {
+        let dialog = adw::AlertDialog::new(
+            Some("Cut the power?"),
+            Some("Windows stops at once, like a computer that is unplugged. What isn't saved is lost. If it is installing updates, wait instead."),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("force", "Cut the Power")]);
+        dialog.set_response_appearance("force", adw::ResponseAppearance::Destructive);
+        dialog.set_close_response("cancel");
         let (ui, dir) = (self.clone(), format!("--dir={}", self.dir()));
         glib::spawn_future_local(async move {
-            let Err(failure) = ui.act("Shutting Windows down", &["stop", &dir]).await else { return };
-            let open = failure.is("programs-open");
-            let text = if open {
-                format!(
-                    "Still open: {}. A program may be asking about unsaved work.\n\nClose them and shut down again, or cut the power and lose what isn't saved.",
-                    failure.windows.join(", ")
-                )
-            } else {
-                format!("{}\n\nCutting the power loses what isn't saved.", failure.text)
-            };
-            let dialog = adw::AlertDialog::new(Some("Windows is still running"), Some(&text));
-            dialog.add_response("cancel", "Keep Running");
-            // Their questions may be on a screen that isn't shown right now.
-            let on_desktop = failure.place == "desktop";
-            let session = ui.vm.borrow().session.clone();
-            if open && on_desktop != matches!(session.as_deref(), Some("desktop" | "play" | "stream")) || open && session.is_none() {
-                dialog.add_response("show", "Show Them");
+            if dialog.choose_future(Some(&ui.window)).await == "force" {
+                ui.cut_power(&dir).await;
             }
-            dialog.add_response("force", "Cut the Power");
-            dialog.set_response_appearance("force", adw::ResponseAppearance::Destructive);
-            dialog.set_close_response("cancel");
-            match dialog.choose_future(Some(&ui.window)).await.as_str() {
-                "show" => {
-                    let _ = WidgetExt::activate_action(&ui.window, if on_desktop { "win.desktop" } else { "win.windows" }, None);
-                }
-                "force" => {
-                    if let Err(failure) = ui.act("Cutting the power", &["stop", "--force", &dir]).await {
-                        ui.explain("Windows is still running", &failure).await;
-                    }
-                }
-                _ => (),
+        });
+    }
+
+    fn restart(self: &Rc<Self>) {
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            if ui.shut_down().await {
+                ui.command("Starting Windows", "Windows didn't start", &["start"]);
             }
+        });
+    }
+
+    /// Opens the window of `selene play --window`, for games in which the mouse turns the view.
+    fn open_captured(self: &Rc<Self>) {
+        let off = self.vm.borrow().power == "off";
+        let first = if off { "Windows starts in a window of its own." } else { "Windows has to restart for this, and your open programs close." };
+        let dialog = adw::AlertDialog::new(
+            Some("Open Windows with a captured mouse?"),
+            Some(&format!(
+                "This is for games in which the mouse turns the view. {first}\n\nCtrl+Alt+G captures the mouse and lets it go. Ctrl+Alt+F switches full screen on and off. Shut Windows down when you are done."
+            )),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("open", if off { "Start Windows" } else { "Restart Windows" })]);
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            if dialog.choose_future(Some(&ui.window)).await != "open" || !off && !ui.shut_down().await {
+                return;
+            }
+            let mut arguments = vec!["play", "--window", "--yes"];
+            if ui.full_screen() {
+                arguments.push("--full-screen");
+            }
+            ui.command("Starting Windows in its own window", "The window didn't open", &arguments);
         });
     }
 
@@ -747,6 +797,9 @@ impl Ui {
         self.activities.set_visible(true);
         self.announce(title);
         self.changing.set(self.changing.get() + 1);
+        if arguments.first() != Some(&"stop") {
+            self.cut.set(false);
+        }
         // Show the time only if it takes long.
         let begin = glib::monotonic_time();
         let ticking = glib::timeout_add_seconds_local(1, move || {
@@ -794,33 +847,6 @@ impl Ui {
         self.pages.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
     }
 
-    /// Tells the user what went wrong and offers what can help.
-    pub async fn explain(self: &Rc<Self>, title: &str, failure: &Failure) {
-        let help = match failure.code.as_deref() {
-            Some("memory") => Some(("settings", "Open Settings")),
-            Some("unknown-app") => Some(("refresh", "Look for New Programs")),
-            _ => None,
-        };
-        let text = match failure.code.as_deref() {
-            Some("busy") => "Selene is still busy with something else. Wait until it is done and try again.",
-            Some("signed-out") => "Nobody is signed in to Windows. Shut Windows down and start it again, which signs you in.",
-            Some("programs-open") => &format!("These programs are still open: {}. Close them and try again.", failure.windows.join(", ")),
-            Some("no-direct3d") => "The drivers in this VM came without the parts for DirectX. Update them in the settings and try again.",
-            _ => &failure.text,
-        };
-        let dialog = adw::AlertDialog::new(Some(title), Some(text));
-        dialog.add_response("close", "Close");
-        dialog.set_close_response("close");
-        if let Some((action, label)) = help {
-            dialog.add_response(action, label);
-            dialog.set_response_appearance(action, adw::ResponseAppearance::Suggested);
-        }
-        let chosen = dialog.choose_future(Some(&self.window)).await;
-        if chosen != "close" {
-            let _ = WidgetExt::activate_action(&self.window, &format!("win.{chosen}"), None);
-        }
-    }
-
     fn show_keys(self: &Rc<Self>) {
         let group = adw::PreferencesGroup::new();
         for (keys, text) in [
@@ -841,5 +867,17 @@ impl Ui {
         let view = adw::ToolbarView::builder().content(&page).build();
         view.add_top_bar(&adw::HeaderBar::new());
         adw::Dialog::builder().title("Keyboard Shortcuts").content_width(440).content_height(480).child(&view).build().present(Some(&self.window));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_what_ended() {
+        assert_eq!(ended(&["stream"]), "The Moonlight stream ended");
+        assert_eq!(ended(&["open", "steam:1", "--moonlight"]), "The Moonlight stream ended");
+        assert_eq!(ended(&["connect"]), "The connection to Windows ended");
     }
 }
