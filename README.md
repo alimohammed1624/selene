@@ -73,8 +73,8 @@ has all commands.
 
 - **Programs open in their own windows** on your Linux desktop, several at once,
   with sound and a shared clipboard. Selene starts Windows when it is off.
-- **Any 64-bit program with DirectX 11 or 12 can use your GPU.** Right-click it and
-  choose **Use Your GPU**. Selene then shows whether it really does.
+- **64-bit programs with DirectX 11 or 12 can use your GPU.** Right-click one and choose
+  **Use Your GPU**. Selene shows whether it really does. A few programs don't work with it.
 - **Games open for playing**, with your GPU and gamepad. Selene finds your Steam
   games and prepares DirectX ones after telling you.
 - **Or play in [Moonlight](https://moonlight-stream.org).** One button, or `selene stream`,
