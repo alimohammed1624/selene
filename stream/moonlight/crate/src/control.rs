@@ -230,7 +230,15 @@ struct Line {
 impl Line {
     fn new(socket: &UdpSocket, session: Arc<Session>) -> Result<Self> {
         let filtered = Filtered { socket: socket.try_clone()?, ip: session.ip.to_canonical() };
-        let settings = enet::HostSettings { peer_limit: CONNECTIONS, channel_limit: CHANNELS, ..Default::default() };
+        // By itself, ENet takes the time of day. When that jumps, for example after a sleep of the computer,
+        // it would think that the client hasn't answered for hours.
+        let begin = Instant::now();
+        let settings = enet::HostSettings {
+            peer_limit: CONNECTIONS,
+            channel_limit: CHANNELS,
+            time: Box::new(move || begin.elapsed()),
+            ..Default::default()
+        };
         let mut host = enet::Host::new(filtered, settings).map_err(|error| anyhow!("ENet: {error}"))?;
         host.set_maximum_packet_size(MAX_MESSAGE).map_err(|error| anyhow!("ENet: {error}"))?;
         host.set_maximum_waiting_data(16 * MAX_MESSAGE).map_err(|error| anyhow!("ENet: {error}"))?;
