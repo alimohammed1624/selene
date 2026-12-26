@@ -79,12 +79,15 @@ class Moonlight:
     def __init__(self, selene):
         flatpak = Path.home() / f".var/app/{FLATPAK}/config"
         kinds = []
-        if program := shutil.which("moonlight") or shutil.which("moonlight-qt"):
-            kinds.append(([program], selene.xdg("XDG_CONFIG_HOME", ".config") / SETTINGS))
+        found = [program for name in ("moonlight", "moonlight-qt") if (program := shutil.which(name))]
+        usable = [program for program in found if Path(program).resolve().name != "snap"]      # a Snap's command is a link to snap
+        if usable:
+            kinds.append(([usable[0]], selene.xdg("XDG_CONFIG_HOME", ".config") / SETTINGS))
         if shutil.which("flatpak") and selene.run("flatpak", "info", FLATPAK).returncode == 0:
             kinds.append((["flatpak", "run", "--die-with-parent", FLATPAK], flatpak / SETTINGS))
         if not kinds:
-            raise selene.Problem(f"Moonlight is missing. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "no-moonlight")
+            reason = "Moonlight is installed as a Snap, which keeps its settings to itself, so Selene can't pair it" if found else "Moonlight is missing"
+            raise selene.Problem(f"{reason}. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "no-moonlight")
         # With both, take the one that has been used.
         self.command, self.settings = next((kind for kind in kinds if kind[1].is_file()), kinds[0])
 
@@ -237,6 +240,7 @@ def pair(selene, server, moonlight):
     if mine in server.clients:
         return
     selene.say("Pairing Moonlight with Windows")
+    known, unseen = moonlight.read(), 0
     # Moonlight can't use about 1 in 16 pairing keys, and then calls the PIN wrong. The server tells.
     for _ in range(8):
         pin, before = f"{secrets.randbelow(10000):04}", set(server.clients)
@@ -257,8 +261,15 @@ def pair(selene, server, moonlight):
         finally:
             finish(app)
         # Another program on this computer may have seen the PIN and been faster. It must not stay.
-        for stranger in set(server.clients) - before:
+        strangers = set(server.clients) - before
+        for stranger in strangers:
             server.tell({"unpair": stranger})
+        server.clients = [client for client in server.clients if client not in strangers]       # the same one may come back
+        # Moonlight saves something each time. If it never does, more tries don't help.
+        unseen += bool(strangers) and moonlight.read() == known
+        if unseen == 2:
+            raise selene.Problem(f"Moonlight was paired with Windows, but didn't save that in {moonlight.settings}. It seems to keep its settings elsewhere, "
+                                 f"so Selene can't use it. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "pairing")
     raise selene.Problem(f"Moonlight could not be paired with Windows. If its window is open, close it and try again. Details are in {server.machine.path('stream.log')}", "pairing")
 
 
@@ -314,22 +325,23 @@ def reach_windows(selene, machine):
 
 # How Windows says that a session ended because somebody signed out. A restart and a shutdown look the same.
 SIGNED_OUT = (1, 2, 12)
-ELSEWHERE = (5, 11)             # Windows was opened from another place, or somebody disconnected the session
+ELSEWHERE, DISCONNECTED = 5, 11         # Windows was opened from another place, or somebody disconnected the session
 
 
-def come_back(selene, machine, server, app, reason):
-    """Windows closed the session. True once it is there again after a restart or a fault."""
-    if reason in ELSEWHERE:
+def come_back(selene, machine, vm, server, app, reason):
+    """Windows closed the session. True once it is there again after a restart or a fault,
+    in the same QEMU: a new one belongs to another command, which may want the session."""
+    if reason in (ELSEWHERE, DISCONNECTED):
         return False
     selene.say("Windows closed the connection. Waiting to see whether it comes back")
     begin, down = time.monotonic(), reason not in SIGNED_OUT
-    while machine.pid() and app.poll() is None and time.monotonic() - begin < 900:
+    while machine.pid() == vm and app.poll() is None and time.monotonic() - begin < 900:
         if server.process.poll() is not None:
             raise server.failure()
         if not selene.rdp_answers(machine, 1):
             down = True         # a restart stops Remote Desktop within seconds, signing out doesn't
         elif down or time.monotonic() - begin > 20:
-            return down
+            return down and machine.pid() == vm
         time.sleep(0.5)
     return False
 
@@ -374,7 +386,7 @@ def stream(selene, machine, options):
 
     signal.signal(signal.SIGTERM, replace)
     server = window = None
-    signed_out = False
+    signed_out = elsewhere = False
     try:
         sound = gives_sound(selene, machine)
         if not sound:
@@ -408,8 +420,8 @@ def stream(selene, machine, options):
                 losses += 1
                 if losses > 5:
                     raise selene.Problem(f"Remote Desktop doesn't let Moonlight's server in (code {event['code']:#x}). Details are in {machine.path('stream.log')}", "freerdp")
-                if not come_back(selene, machine, server, window, event["reason"]):
-                    signed_out = event["reason"] in SIGNED_OUT
+                if not come_back(selene, machine, vm, server, window, event["reason"]):
+                    signed_out, elsewhere = event["reason"] in SIGNED_OUT, event["reason"] == ELSEWHERE
                     break
                 try:
                     machine.wait_reachable()
@@ -429,5 +441,7 @@ def stream(selene, machine, options):
             server.close()
         taken.close()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
+        if elsewhere:               # single windows would take the session back from there
+            selene.say("Windows was opened from another place, so Moonlight closed")
+        elif restore and not replaced.is_set() and not signed_out and machine.pid() == vm:
             selene.show_windows(machine)
