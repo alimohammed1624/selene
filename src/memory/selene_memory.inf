@@ -1,0 +1,46 @@
+; SPDX-License-Identifier: MIT
+; Gives memory that Windows does not need back to Linux, through QEMU's virtio
+; balloon device.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+DriverVer   = 12/25/2026,0.0.1.0
+CatalogFile = selene_memory.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+[SourceDisksNames]
+1 = %DiskName%
+[SourceDisksFiles]
+selene_memory.sys = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19041
+; The longest ID, so that a general virtio driver is no better match.
+[Models.NTamd64.10.0...19041]
+%DeviceName% = Install,PCI\VEN_1AF4&DEV_1045&SUBSYS_11001AF4&REV_01
+
+[Install.NT]
+FeatureScore = F8
+CopyFiles    = Files
+[Files]
+selene_memory.sys
+[Install.NT.Services]
+AddService = SeleneMemory,2,Service
+[Service]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %13%\selene_memory.sys
+[Install.NT.Wdf]
+KmdfService = SeleneMemory,Wdf
+[Wdf]
+KmdfLibraryVersion = 1.31
+
+[Strings]
+Provider   = "Selene"
+DiskName   = "Selene"
+DeviceName = "Selene Memory"

@@ -7,6 +7,7 @@ jobs=()
 lint() { CARGO_TARGET_DIR=$root/build/cargo-clippy/$1 cargo clippy --locked --quiet "${@:2}" -- -D warnings & jobs+=($!); }
 lint core -p selene-core --all-targets
 lint kmd -p selene-kmd --target x86_64-pc-windows-msvc
+lint memory -p selene-memory --target x86_64-pc-windows-msvc
 lint stall -p selene-kmd --target x86_64-pc-windows-msvc --features stall-once
 lint tools -p selene-tools --target x86_64-pc-windows-gnullvm
 # vkfill needs bindings from build-vulkan-tools.sh.

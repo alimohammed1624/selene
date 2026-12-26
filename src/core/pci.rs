@@ -24,7 +24,7 @@ pub struct Layout {
     pub notify_multiplier: u32,
     pub interrupt_status: Region,
     pub device: Region,
-    /// Where the host maps blobs.
+    /// Where the host maps blobs. Empty if the device has no such region.
     pub host_visible: Region,
 }
 
@@ -36,7 +36,7 @@ fn u32_at(config: &[u8; CONFIG_SIZE], at: usize) -> Option<u32> {
     config.get(at..)?.first_chunk().map(|bytes| u32::from_le_bytes(*bytes))
 }
 
-/// `None` if the device lacks one of the regions the driver needs.
+/// `None` if the device lacks one of the regions that every driver needs.
 pub fn layout(config: &[u8; CONFIG_SIZE]) -> Option<Layout> {
     let mut found = Layout::default();
     let mut at = usize::from(u8_at(config, CAPABILITIES)? & 0xfc);
@@ -53,8 +53,7 @@ pub fn layout(config: &[u8; CONFIG_SIZE]) -> Option<Layout> {
     let usable = found.common.length >= COMMON_SIZE
         && found.notify.length >= 2
         && found.interrupt_status.length >= 1
-        && found.device.length >= DEVICE_CONFIG_SIZE
-        && found.host_visible.length > 0;
+        && found.device.length >= DEVICE_CONFIG_SIZE;
     usable.then_some(found)
 }
 
@@ -152,11 +151,15 @@ mod tests {
 
     #[test]
     fn a_missing_region_is_refused() {
-        for at in [0x40, 0x58, 0x70, 0x88, 0xa0] {
+        for at in [0x40, 0x58, 0x70, 0x88] {
             let mut config = device();
             config[at] = 5;
             assert_eq!(layout(&config), None, "without the capability at {at:#x}");
         }
+        // Only the virtual GPU has memory of its own.
+        let mut config = device();
+        config[0xa0] = 5;
+        assert_eq!(layout(&config).unwrap().host_visible.length, 0);
         assert_eq!(layout(&[0; CONFIG_SIZE]), None);
         assert_eq!(layout(&[0xff; CONFIG_SIZE]), None);
     }

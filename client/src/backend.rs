@@ -26,6 +26,8 @@ pub struct Vm {
     pub resolution: Vec<u32>,
     pub version: Option<String>,
     pub disk_used: u64,
+    /// What the VM takes from this computer's memory now, while it runs.
+    pub memory_used: Option<u64>,
     pub suggested: Suggested,
 }
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016  # PowerShell expands the guest variables.
-# Turn on Driver Verifier's standard settings for the display driver and reboot
+# Turn on Driver Verifier's standard settings for both drivers and reboot
 # the test VM, or report what it has seen. Restoring "ready" turns it off.
 # Usage: verifier.sh on | status
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case ${1:-} in
   on)
-    "$here/ssh.sh" 'verifier /standard /driver selene.sys | Out-Null; (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks' > /tmp/selene-boot.$$
+    "$here/ssh.sh" 'verifier /standard /driver selene.sys selene_memory.sys | Out-Null; (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks' > /tmp/selene-boot.$$
     before=$(tr -d '\r' < /tmp/selene-boot.$$); rm /tmp/selene-boot.$$
     "$here/ssh.sh" 'Restart-Computer -Force' || true
     for _ in $(seq 60); do
@@ -24,5 +24,5 @@ case ${1:-} in
   status) ;;
   *) echo "usage: verifier.sh on | status" >&2; exit 2 ;;
 esac
-"$here/ssh.sh" 'verifier /query | Select-String "selene.sys|Special pool|Pool tracking|Force IRQL|Deadlock|DMA|I/O verif|Security|Miscell|DDI" | Select-Object -First 14 | ForEach-Object { $_.Line.Trim() }
+"$here/ssh.sh" 'verifier /query | Select-String "selene|Special pool|Pool tracking|Force IRQL|Deadlock|DMA|I/O verif|Security|Miscell|DDI" | Select-Object -First 14 | ForEach-Object { $_.Line.Trim() }
   "Crash dumps: $(@(Get-ChildItem C:\Windows\Minidump\*.dmp -ErrorAction SilentlyContinue).Count)"'

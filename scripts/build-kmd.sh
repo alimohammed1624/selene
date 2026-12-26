@@ -30,5 +30,5 @@ cp "$root/src/kmd/selene.inf" "$out/"
 
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=$root/.toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 RUSTFLAGS+=" -Ctarget-feature=+crt-static -Cstrip=symbols" build -p selene-tools --target x86_64-pc-windows-gnullvm
-cp "$CARGO_TARGET_DIR"/x86_64-pc-windows-gnullvm/release/{adapters,hwqueue,misuse}.exe "$out/"
+cp "$CARGO_TARGET_DIR"/x86_64-pc-windows-gnullvm/release/{adapters,hwqueue,misuse,memory}.exe "$out/"
 ls -l "$out"/selene.sys "$out"/*.exe

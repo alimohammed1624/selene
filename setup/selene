@@ -7,6 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 QEMU = "qemu-system-x86_64"
 GIB = 1 << 30
+MEMORY_NAME = "selene-memory"
 DISK_NEEDED = 40 * GIB          # Windows, its updates and some room
 PACKAGES = "See \"What you need\" in setup/README.md."
 DISK_OPTIONS = "format=qcow2,discard=unmap,cache=none,aio=io_uring"
@@ -162,6 +163,7 @@ class Machine:
                 changed[name] = free_port(listen, {config.get("ssh_port"), config.get("rdp_port"), *changed.values()})
         if changed:
             self.save(**changed)
+            config = self.config
         code, code_format, _, vars_format = config["firmware"]
         disk = INSTALL_DISK_OPTIONS if install else DISK_OPTIONS
         media = []
@@ -172,10 +174,10 @@ class Machine:
         if config.get("games_disk"):
             media += ["-drive", f"if=none,id=games,{disk},file={escape(config['games_disk'])}", "-device", "nvme,serial=selene1,drive=games"]
         width, height = config["resolution"]
+        memory = create_memory(config["memory"] * GIB)
         command = [
             QEMU, "-name", "selene", "-pidfile", self.path("qemu.pid"),
-            "-machine", "q35,accel=kvm,smm=off,memory-backend=mem",
-            "-object", f"memory-backend-memfd,id=mem,size={config['memory']}G,share=on", "-m", f"{config['memory']}G",
+            "-machine", "q35,accel=kvm,smm=off,memory-backend=mem", *memory_options(memory, config["memory"] * GIB),
             "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer",
             "-smp", f"{config['cpus']},sockets=1,cores={config['cpus']}", "-rtc", "base=localtime",
             "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
@@ -190,12 +192,15 @@ class Machine:
             "-device", f"VGA,edid=on,xres={width},yres={height},vgamem_mb=64",
             *gpu_options(config["render_node"], config["hostmem"], window),
             "-audiodev", f"{sound_system()},id=sound", "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=sound",
-            "-qmp", "unix:qmp.sock,server=on,wait=off", "-serial", "file:serial.log", *media]
+            "-qmp", "unix:qmp.sock,server=on,wait=off", "-serial", "file:serial.log", *media,
+            *give_back_options()]                   # last, so that Windows finds the other devices where they were
         for name in ("qmp.sock", "gamepad.sock", "qemu.pid"):
             self.path(name).unlink(missing_ok=True)
         with open(self.path("qemu.log"), "w") as log:
             process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                       start_new_session=True, cwd=self.dir)     # relative names keep socket paths short
+                                       start_new_session=True, cwd=self.dir,     # relative names keep socket paths short
+                                       pass_fds=[memory])
+        os.close(memory)
         for _ in range(100):
             if process.poll() is not None:
                 break
@@ -304,6 +309,26 @@ def held(path):
 def escape(path):
     """QEMU separates options with commas; a doubled comma is a plain one."""
     return str(path).replace(",", ",,")
+
+
+def create_memory(size):
+    """A file in memory for the VM. QEMU can make one itself, but maps it where
+    Linux can't use huge pages, which makes new memory several times slower."""
+    memory = os.memfd_create(MEMORY_NAME, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    os.ftruncate(memory, size)
+    fcntl.fcntl(memory, fcntl.F_ADD_SEALS, fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK)     # the GPU's drivers rely on its size
+    return memory
+
+
+def memory_options(memory, size):
+    return ["-object", f"memory-backend-file,id=mem,size={size},share=on,align=2M,mem-path=/proc/self/fd/{memory}", "-m", f"{size >> 20}M"]
+
+
+def give_back_options():
+    """The device through which Windows gives memory back that it doesn't use."""
+    if "free-page-reporting" not in run(QEMU, "-device", "virtio-balloon-pci,help").stdout:
+        return []
+    return ["-device", "virtio-balloon-pci,disable-legacy=on,free-page-reporting=on"]
 
 
 def gpu_options(render_node, hostmem, window=None):
@@ -490,9 +515,11 @@ def check_qemu(render_node):
         raise Problem(f"This QEMU has no support for {', '.join(missing)}. {PACKAGES}")
     if not render_node:
         return
-    trial = subprocess.run([QEMU, "-machine", "q35,accel=kvm,memory-backend=mem", "-object", "memory-backend-memfd,id=mem,size=256M,share=on",
-                            "-m", "256M", "-S", "-nodefaults", "-qmp", "stdio", *gpu_options(render_node, 512)],
-                           input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', text=True, capture_output=True, timeout=30)
+    memory = create_memory(256 << 20)
+    trial = subprocess.run([QEMU, "-machine", "q35,accel=kvm,memory-backend=mem", *memory_options(memory, 256 << 20),
+                            "-S", "-nodefaults", "-qmp", "stdio", *gpu_options(render_node, 512), *give_back_options()],
+                           input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', text=True, capture_output=True, timeout=30, pass_fds=[memory])
+    os.close(memory)
     if trial.returncode or '"SHUTDOWN"' not in trial.stdout:
         raise Problem(f"QEMU can't start with the shared GPU. It says:\n    {trial.stderr.strip() or trial.stdout.strip()}")
 
@@ -806,6 +833,10 @@ def install_drivers(machine, bundle):
     if not gpu:
         raise Problem("The drivers are installed, but programs in Windows can't see your GPU. Run the same command again, or look at the device in Windows' Device Manager.")
     say(f"  Windows can use: {gpu}")
+    if gives_back(machine):
+        say("  Windows gives memory that it doesn't use back to Linux")
+    elif (bundle / "memory").is_dir():
+        say("  Note: Windows can't give unused memory back, because its driver or device doesn't work", "note")
     if not rdp_answers(machine):
         raise Problem("Remote Desktop doesn't answer in the VM.")
     machine.save(stage="ready", version=manifest["version"], selene_commit=manifest["selene_commit"])
@@ -821,6 +852,12 @@ def guest_gpu(machine, seconds=20):
         if time.monotonic() > end:
             return None
         time.sleep(3)
+
+
+def gives_back(machine):
+    """Whether the driver that gives memory back to Linux works."""
+    answer = machine.ssh("(Get-PnpDevice -PresentOnly -FriendlyName 'Selene Memory' -ErrorAction SilentlyContinue).Status")
+    return answer.stdout.strip() == "OK"
 
 
 def rdp_answers(machine, attempts=30):
@@ -934,6 +971,8 @@ def status(machine, options):
     say(f"Directory:  {machine.dir}")
     say(f"State:      {'running' if pid else 'off'}" + (f", {stages[config['stage']]}" if config["stage"] in stages else ""))
     say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(disk_used(machine)) if disk_used(machine) else 'no'} disk used")
+    if used := memory_used(machine):
+        say(f"Memory:     {size(used)} of {config['memory']} GB in use")
     if "version" in config:
         say(f"Drivers:    Selene {config['version']} ({config['selene_commit'][:7]})")
     if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
@@ -947,6 +986,16 @@ def status(machine, options):
 def disk_used(machine):
     disk = machine.path("disk.qcow2")
     return disk.stat().st_blocks * 512 if disk.exists() else 0
+
+
+def memory_used(machine):
+    """How much memory the VM takes from this computer now."""
+    pid = machine.pid()
+    for file in Path(f"/proc/{pid}/fd").glob("*") if pid else ():
+        with contextlib.suppress(OSError):          # QEMU closes files at any time
+            if os.readlink(file).startswith(f"/memfd:{MEMORY_NAME} "):
+                return file.stat().st_blocks * 512
+    return None                     # an older version started it
 
 
 def power(machine):
@@ -973,7 +1022,7 @@ def state(machine):
     found = {"dir": str(machine.dir), "stage": config.get("stage"), "suggested": {"memory": memory, "cpus": cpus}}
     if config:
         found |= {name: config.get(name) for name in ("memory", "cpus", "resolution", "version")}
-        found |= {"power": power(machine), "session": session_info(machine).get("mode"), "disk_used": disk_used(machine), "working": bool(machine.work())}
+        found |= {"power": power(machine), "session": session_info(machine).get("mode"), "disk_used": disk_used(machine), "memory_used": memory_used(machine), "working": bool(machine.work())}
     return found
 
 
@@ -990,7 +1039,7 @@ def watch(machine, options):
             ready = pid
         elif now.get("power") == "starting" and ready == pid:
             now["power"] = "stopping"
-        steady = {**now, "disk_used": now.get("disk_used", 0) >> 28}
+        steady = {**now, **{name: (now.get(name) or 0) >> 28 for name in ("disk_used", "memory_used")}}
         if steady != shown:
             shown = steady
             emit("state", **now)

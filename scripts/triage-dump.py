@@ -8,7 +8,7 @@ u32 = lambda o: struct.unpack_from("<I", d, o)[0]
 u64 = lambda o: struct.unpack_from("<Q", d, o)[0]
 assert d[:8] == b"PAGEDU64", "not a 64-bit kernel dump"
 print("bugcheck %#x (%s)" % (u32(0x38), ", ".join("%#x" % u64(0x40 + 8 * i) for i in range(4))))
-if u32(0x38) == 0x53454c4e:  # "SELN", see src/kmd/lib.rs
+if u32(0x38) == 0x53454c4e:  # "SELN", see src/kmd/panic.rs
     print("  Rust panic at ...%s:%d:%d" % (struct.pack(">QQ", u64(0x50), u64(0x58)).lstrip(b"\0").decode(), u64(0x40), u64(0x48)))
 T = 0x2000
 stack, size, drivers, count, top = u32(T + 0x28), u32(T + 0x2c), u32(T + 0x30), u32(T + 0x34), u64(T + 0x48)

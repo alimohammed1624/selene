@@ -21,11 +21,14 @@ if [[ $1 == linux ]]; then
   exit
 fi
 
+# The steps don't depend on each other, so they run at the same time. bindgen
+# leaves files in the fallback directory, so each needs its own.
+jobs=(); mkdir -p "$out"/fallback-{ddk,wdf}
 # The same definitions and include order as the C compiler gets below.
 defines=(-D_AMD64_ -D_WIN64 -DAMD64 -DNTDDI_VERSION=0x0A00000C -D_WIN32_WINNT=0x0A00 -DDXGKDDI_INTERFACE_VERSION=0xE003)
 includes=("$wdk/Include/$ver/km/crt" "$wdk/Include/$ver/km" "$wdk/Include/$ver/shared" "$sdk/Include/$ver/shared")
 # _KWAIT_REASON gets its own module because its Suspended clashes with a bit field's name.
-bindgen "$root/src/kmd/ddk.h" "${common[@]}" --use-core --clang-macro-fallback --clang-macro-fallback-build-dir "$out" \
+bindgen "$root/src/kmd/ddk.h" "${common[@]}" --use-core --clang-macro-fallback --clang-macro-fallback-build-dir "$out/fallback-ddk" \
   --constified-enum-module _KWAIT_REASON --allowlist-type 'DXGK.*|DRIVER_INITIALIZATION_DATA|K(TIMER|DPC)|(DRIVER|DEVICE)_OBJECT|_DPFLTR_TYPE' \
   --allowlist-function 'DxgkInitialize|DbgPrintEx|ExAllocatePool2|ExFreePoolWithTag|KeBugCheckEx|KeGetCurrentIrql|KeQueryPerformanceCounter' \
   --allowlist-function 'KeAcquireSpinLockRaiseToDpc|KeReleaseSpinLock|KeInitialize(Timer|Dpc)|Ke(Set|Cancel)Timer|KeInsertQueueDpc|KeFlushQueuedDpcs' \
@@ -37,15 +40,38 @@ bindgen "$root/src/kmd/ddk.h" "${common[@]}" --use-core --clang-macro-fallback -
   --allowlist-var 'STATUS_(INSUFFICIENT_RESOURCES|NOT_SUPPORTED|INVALID_PARAMETER|BUFFER_TOO_SMALL|INVALID_USER_BUFFER)' \
   --allowlist-var 'DXGK.*|D3DKMDT_.*_PREEMPTION_.*|PAGE_SIZE|POOL_FLAG_NON_PAGED|DPFLTR_ERROR_LEVEL' \
   -o "$out/ddk.rs.new" -- --target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -nostdinc -Wno-everything \
-  "${defines[@]}" "${includes[@]/#/-isystem}"
+  "${defines[@]}" "${includes[@]/#/-isystem}" & jobs+=($!)
+
+# The driver framework's headers are lowercase but include each other in mixed case.
+kmdf=1.31; wdf=$wdk/Include/wdf/kmdf/$kmdf; case_dir=$root/build/case-kmdf-$kmdf; mkdir -p "$case_dir"
+grep -hoiE '#include +[<"][a-z0-9_]+\.h' "$wdf"/*.h | sed -E 's/.*[<"]//' | sort -u | while read -r name; do
+  [[ $name = "${name,,}" || ! -f $wdf/${name,,} ]] || ln -sfn "$wdf/${name,,}" "$case_dir/$name"
+done
+wdf_defines=("${defines[@]}" -DKMDF_VERSION_MAJOR=1 -DKMDF_VERSION_MINOR=31); wdf_includes=("$wdf" "$case_dir" "${includes[@]}")
+bindgen "$root/src/memory/ddk.h" "${common[@]}" --use-core --clang-macro-fallback --clang-macro-fallback-build-dir "$out/fallback-wdf" \
+  --constified-enum-module _KWAIT_REASON --allowlist-type '_DPFLTR_TYPE|KEVENT|MDL|PHYSICAL_MEMORY_RANGE|BUS_INTERFACE_STANDARD|OBJECT_ATTRIBUTES|GUID' \
+  --allowlist-function 'DbgPrintEx|ExAllocatePool2|ExFreePoolWithTag|KeBugCheckEx|KeGetCurrentIrql|KeQueryPerformanceCounter' \
+  --allowlist-function 'Ke(QueryActiveProcessorCountEx|AcquireSpinLockRaiseToDpc|ReleaseSpinLock|InitializeEvent|SetEvent|ClearEvent|WaitFor(Single|Multiple)Objects?|DelayExecutionThread|EnterCriticalRegion|LeaveCriticalRegion|SetPriorityThread)' \
+  --allowlist-function 'Ex(Acquire|Release)PushLockExclusiveEx|RtlCmDecodeMemIoResource|PsCreateSystemThread|ObReferenceObjectByHandle|ObfDereferenceObject|ZwClose|IoCreateNotificationEvent' \
+  --allowlist-function 'Mm(GetPhysicalAddress|AllocateContiguousMemory|FreeContiguousMemory|MapIoSpaceEx|UnmapIoSpace|AllocatePagesForMdlEx|FreePagesFromMdl|GetPhysicalMemoryRanges)' \
+  --allowlist-type 'PFN_WDF(DRIVERCREATE|DEVICECREATE|DEVICEINITSETPNPPOWEREVENTCALLBACKS|FDOQUERYFORINTERFACE|CMRESOURCELISTGET(COUNT|DESCRIPTOR))|WDFFUNCENUM' \
+  --allowlist-type 'WDF_(DRIVER_CONFIG|PNPPOWER_EVENT_CALLBACKS|POWER_DEVICE_STATE)' --allowlist-var 'WdfFunctions_.*|WdfDriverGlobals' \
+  --allowlist-var 'CmResourceType(Memory|MemoryLarge)|PCI_WHICHSPACE_CONFIG|PAGE_(READWRITE|NOCACHE|SIZE)|POOL_FLAG_NON_PAGED|DPFLTR_ERROR_LEVEL|THREAD_ALL_ACCESS|ALL_PROCESSOR_GROUPS|MM_(DONT_ZERO_ALLOCATION|ALLOCATE_.*)' \
+  --allowlist-var 'STATUS_(TIMEOUT|DEVICE_CONFIGURATION_ERROR|IO_TIMEOUT|INSUFFICIENT_RESOURCES|NOT_SUPPORTED|DEVICE_BUSY)' \
+  -o "$out/wdf.rs.new" -- --target=x86_64-pc-windows-msvc -fms-extensions -fms-compatibility -nostdinc -Wno-everything \
+  "${wdf_defines[@]}" "${wdf_includes[@]/#/-isystem}" & jobs+=($!)
 
 # bindgen checks its layouts against libclang. Check the ones we use against the
-# driver's real C compiler too: a common symbol's value is its size.
-clang-cl --target=x86_64-pc-windows-msvc /nologo /c /kernel /GS- /X /std:c11 /clang:-fcommon -Wno-everything \
-  "${defines[@]}" "${includes[@]/#//imsvc}" "/Fo$out/sizes.obj" -- "$root/src/kmd/sizes.c"
-llvm-nm "$out/sizes.obj" | awk '$2 == "C" { sub("size_of_", "", $3)
-  printf "const _: () = assert!(size_of::<%s>() == 0x%s, \"%s differs from the C compiler\");\n", $3, $1, $3 }' > "$out/ddk_sizes.rs.new"
-[[ $(grep -c assert "$out/ddk_sizes.rs.new") == $(grep -c '^SIZE' "$root/src/kmd/sizes.c") ]] || { echo "sizes.c: missing symbols" >&2; exit 1; }
+# drivers' real C compiler too: a common symbol's value is its size.
+sizes() { # crate, output, options for the compiler
+  clang-cl --target=x86_64-pc-windows-msvc /nologo /c /kernel /GS- /X /std:c11 /clang:-fcommon -Wno-everything \
+    "${@:3}" "/Fo$out/$2.obj" -- "$root/src/$1/sizes.c"
+  llvm-nm "$out/$2.obj" | awk '$2 == "C" { sub("size_of_", "", $3)
+    printf "const _: () = assert!(size_of::<%s>() == 0x%s, \"%s differs from the C compiler\");\n", $3, $1, $3 }' > "$out/$2.rs.new"
+  [[ $(grep -c assert "$out/$2.rs.new") == $(grep -c '^SIZE' "$root/src/$1/sizes.c") ]] || { echo "$1/sizes.c: missing symbols" >&2; exit 1; }
+}
+sizes kmd ddk_sizes "${defines[@]}" "${includes[@]/#//imsvc}" & jobs+=($!)
+sizes memory wdf_sizes "${wdf_defines[@]}" "${wdf_includes[@]/#//imsvc}" & jobs+=($!)
 
 mingw=$root/.toolchain/llvm-mingw
 bindgen "$root/tools/d3dkmt.h" "${common[@]}" \
@@ -54,5 +80,6 @@ bindgen "$root/tools/d3dkmt.h" "${common[@]}" \
   --allowlist-type 'D3DKMT_(SUBMITCOMMANDTOHWQUEUE|SUBMITSIGNALSYNCOBJECTSTOHWQUEUE|WAITFORSYNCHRONIZATIONOBJECTFROMCPU)|D3DDDI_DESTROYPAGINGQUEUE' \
   --allowlist-type 'D3DKMT_(ESCAPE|CREATEALLOCATION|DESTROYALLOCATION2)|D3DDDI_ALLOCATIONINFO2' \
   -o "$out/d3dkmt.rs.new" -- --target=x86_64-w64-mingw32 -fms-extensions -isystem "$mingw/generic-w64-mingw32/include" \
-  -idirafter "$sdk/Include/$ver/shared" -Wno-everything
-for name in ddk ddk_sizes d3dkmt; do update "$out/$name.rs"; done
+  -idirafter "$sdk/Include/$ver/shared" -Wno-everything & jobs+=($!)
+for job in "${jobs[@]}"; do wait "$job"; done
+for name in ddk ddk_sizes wdf wdf_sizes d3dkmt; do update "$out/$name.rs"; done

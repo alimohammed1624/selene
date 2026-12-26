@@ -124,7 +124,11 @@ impl State {
             Some("desktop" | "play") => "\nThe Windows desktop is open.",
             _ => "",
         };
-        self.about.set_label(&format!("{} GB memory, {} CPUs, {:.0} GB of disk used{shown}", vm.memory, vm.cpus, vm.disk_used as f64 / 1e9));
+        let memory = match vm.memory_used {
+            Some(used) => format!("{:.0} of {} GB memory in use", used as f64 / f64::from(1 << 30), vm.memory),
+            None => format!("{} GB memory", vm.memory),
+        };
+        self.about.set_label(&format!("{memory}, {} CPUs, {:.0} GB of disk used{shown}", vm.cpus, vm.disk_used as f64 / 1e9));
         let on = vm.power == "running";
         self.start.set_visible(matches!(vm.power.as_str(), "off" | "paused"));
         self.stop.set_visible(on || vm.power == "starting" || vm.power == "paused");

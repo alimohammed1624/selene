@@ -1,0 +1,21 @@
+[package]
+name = "selene-memory"
+description = "Gives memory that Windows does not need back to Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "selene_memory"
+path = "lib.rs"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+selene-core = { path = "../core" }
+
+[lints]
+workspace = true

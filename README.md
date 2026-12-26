@@ -104,6 +104,7 @@ selene
 | DirectX 11 | ✅ The same Unreal Engine game and a Unity 6 game draw through DXVK |
 | A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
 | A window for opening programs | ✅ Windows programs in their own windows on KDE Plasma's window manager, and Steam games. See [what was tested](setup/README.md#known-limits) |
+| Giving unused memory back | ✅ An idle 16 GB VM takes about 4 GB instead of 16, and programs get the rest back at once. See [the measurements](setup/README.md#memory) |
 | One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
 | 32-bit games, DirectX 9 | Untested |
 | The Windows desktop | Planned |
@@ -180,12 +181,13 @@ Windows, puts them there and can undo it. No Windows file is changed.
 | Path | What's in it |
 | --- | --- |
 | `src/kmd` | The Windows display driver, in Rust |
-| `src/core` | The parts of the driver that make no Windows calls, in Rust, tested on Linux |
+| `src/memory` | The driver that gives memory Windows doesn't use back to Linux, in Rust |
+| `src/core` | The parts of the drivers that make no Windows calls, in Rust, tested on Linux |
 | `src/probe` | An older test driver that checks shared memory alone, and its test program, in C |
 | `include` | The interface shared by the display driver and the Vulkan driver |
 | `mesa` | [Patches](mesa/README.md) for building Mesa's Vulkan driver for Windows |
 | `d3d` | The script that prepares a game for DirectX, and a [patch](d3d/README.md) for vkd3d-proton |
-| `src/common` | The small C runtime both drivers use |
+| `src/common` | The small C runtime the drivers use |
 | `setup` | [One-command setup](setup/README.md) of a Windows VM for everyday use |
 | `client` | [The Selene window](client/README.md), in Rust with GTK 4 |
 | `scripts` | Builds and Linux-side tests |
@@ -249,6 +251,7 @@ unset RUSTUP_HOME CARGO_HOME
 | Command | What it does |
 | --- | --- |
 | `scripts/build-kmd.sh` | Builds the display driver and its tools |
+| `scripts/build-memory.sh` | Builds the driver that gives unused memory back |
 | `scripts/build-mesa.sh` | Downloads, patches and builds the Vulkan driver (also needs git, meson, ninja and Python with mako) |
 | `scripts/build-vulkan-tools.sh` | Downloads and builds Khronos' Vulkan loader, `vulkaninfo` and vkcube for Windows, and our compute test (also needs git and CMake) |
 | `scripts/build-d3d.sh` | Downloads DXVK, builds vkd3d-proton and the DirectX tests (run it after `build-vulkan-tools.sh`; also needs meson, ninja and glslang) |
@@ -265,7 +268,7 @@ This separate VM is for working on the drivers. Its tests throw its contents awa
 The warning [above](#try-it) applies to it too.
 
 You need QEMU, xorriso, OVMF, access to `/dev/kvm` and your own Windows 11 ISO.
-The VM uses 12 GB of memory, 8 virtual CPUs and up to 80 GB of disk. The
+The VM uses 12 GB of memory (`MEMORY=16G` changes that), 8 virtual CPUs and up to 80 GB of disk. The
 scripts expect OVMF where Arch Linux puts it, in `/usr/share/edk2/x64`.
 
 ```sh
@@ -308,14 +311,15 @@ The driver package includes the Vulkan driver, so run both `build-kmd.sh` and
 | `scripts/vm/test-vulkan.sh` | Runs `vulkaninfo`, the compute test and vkcube, checks the host's GPU time, and kills programs in the middle of their work |
 | `scripts/vm/test-games.sh` | Runs the DirectX tests and plays a DirectX 12 and a DirectX 11 game; needs `build-d3d.sh` and downloads 460 MB of games |
 | `scripts/vm/test-recovery.sh` | Tries invalid calls, a host that stops answering, and disabling the adapter; run it after `test-vulkan.sh` |
-| `scripts/vm/verifier.sh on` | Turns on Windows' Driver Verifier for the driver, until the VM is restored |
+| `scripts/vm/verifier.sh on` | Turns on Windows' Driver Verifier for both drivers, until the VM is restored |
+| `scripts/vm/test-memory.sh` | Checks that unused memory goes back to Linux, that a program gets it again at once, and that the memory driver can be stopped and replaced. Needs `build-memory.sh` |
 | `scripts/vm/test-hwqueue.sh` | Tests the GPU queues; run it after `test-kmd.sh` |
 | `scripts/vm/test-probe.sh` | Runs the shared-memory test |
 | `scripts/vm/ssh.sh 'COMMAND'` | Runs a PowerShell command in the VM |
 | `scripts/vm/get-dump.sh` | Fetches and summarises the latest Windows crash dump |
 | `GPU=1 scripts/vm/run.sh` | Boots the VM with the virtual GPU attached. `RESOLUTION=2560x1440` sets its screen size, and `SCRATCH=1` throws all changes away at the next start |
 
-`test-kmd.sh`, `test-vulkan.sh`, `test-games.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
+`test-kmd.sh`, `test-vulkan.sh`, `test-games.sh`, `test-memory.sh` and `test-probe.sh` **discard everything changed in the VM** since the `ready` snapshot.
 Set `KEEP=1` to reuse the running VM instead.
 
 ## Roadmap
@@ -335,6 +339,7 @@ The [design notes](docs/design.md) cover the tests each step must pass.
 - **A game must be prepared once**, and again if an update replaces the files.
 - **A program may hang or crash if the GPU is reset or disabled.** Windows and other programs carry on.
 - **The Wukong benchmark's results chart has a white background.** It is see-through on Linux. We don't know the cause yet.
+- **Windows' Task Manager shows memory that was given back as in use.** See [Memory](setup/README.md#memory).
 - **Drivers are test-signed.** Until Microsoft signs them, Windows needs test mode on and Secure Boot off.
 - **Games with anti-cheat may refuse to run**, because of the VM or test mode.
 

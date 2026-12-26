@@ -21,7 +21,8 @@ Rust one replaced it with the same behaviour and passes the same tests.
 |---|---|---|
 | `selene-core` (`src/core`) | anywhere | PCI capabilities, virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, checks on private data, queue counting, aperture pages |
 | `selene-kmd` (`src/kmd`) | Windows kernel | The callbacks, virtio device, requests to the host, hardware queues, blobs and thin wrappers for kernel services |
-| `selene-tools` (`tools`) | Windows | `adapters.exe`, `hwqueue.exe`, `misuse.exe` and `vkfill.exe` |
+| `selene-memory` (`src/memory`) | Windows kernel | The second driver, which gives unused memory back. It shares `transport.rs`, `os.rs`, `log.rs` and `panic.rs` with the display driver |
+| `selene-tools` (`tools`) | Windows | `adapters.exe`, `hwqueue.exe`, `misuse.exe`, `memory.exe` and `vkfill.exe` |
 
 - **`selene-core` forbids unsafe code** and makes no system calls, so its tests
   run on Linux. Put new logic there when it does not need Windows. Values from
@@ -525,6 +526,129 @@ in the VM without any change to it. Nothing was done to hide the VM.
 - **Open:** two short freezes in the clean run; a white background behind the
   results chart, which an embedded browser draws; and a display resolution of
   "0" in the results.
+
+## Giving memory back, 2026-12-26
+
+A VM's memory is a file in the host's memory. Every page that Windows has touched
+stays in it, and Windows fills all its free memory with zeros soon after it starts.
+So before this, an idle 16 GB VM took 16 GB, half a minute after it was switched on.
+
+`selene_memory.sys` drives QEMU's virtio balloon device. It takes free memory from
+Windows, reports it to the host, which discards what is behind it, and **holds it**.
+Reporting alone isn't enough: Windows would write to the pages again. To give memory
+back to Windows the driver frees it. The host isn't asked and supplies new pages when
+they are touched.
+
+### Decisions
+
+- **Free page reporting, not the inflate queue.** Inflating takes 4 KB pages, 4
+  million for 16 GB. A report takes ranges of any size. The driver uses blocks of
+  2 MB, 32 MB at a time, for which QEMU stops for 0.1 to 0.6 ms.
+- **The guest decides alone.** There is no host program, and nothing to configure. The rules are in
+  `src/core/balloon.rs` and are tested on Linux against a model of Windows.
+- **An eighth of the memory stays available**, between 1 and 2 GB. When half of that is
+  used, the driver frees as much again, then twice as much, and so on. It then takes
+  nothing for 10 s.
+- **It looks often enough.** Programs were seen touching 36 GB of new memory a second.
+  The driver works out when the reserve could be used up at 48 GB/s and looks again before.
+  Windows' own low-memory event is too late for this, and serves as a second alarm.
+- **Cached files are taken only while Windows is idle.** That means that all processors
+  together did less than a quarter of one processor's work, for ten seconds. The first
+  version asked for 90% idle time, which a light game leaves on eight processors, so
+  it took memory during play. Making blocks from cached files costs 12 to 39 ms for 32 MB,
+  against 0.5 ms for free memory, and a running game may need the files.
+- **When Windows drops cached files to make room, the driver frees memory.** The first
+  version only watched what was available, which includes the cache. A program that read a
+  6 GB file twice then got it from the disk both times. Now the second time comes from
+  the cache.
+- **No interrupts.** The driver looks for answers when it wakes up. It turns the line
+  interrupt off, because nobody would answer it.
+- **KMDF**, for its handling of device states. The driver calls it from Rust through
+  the framework's function table.
+
+### What we learned
+
+- **Held memory counts as committed.** With 12 GB held in a 16 GB VM and Windows' own
+  page file of 3 GB, `VirtualAlloc` of 12 GB failed. So the driver never holds more
+  than the page file makes up for: programs can still commit all memory that isn't
+  promised. Setup makes the page file as large as the memory. In the thin disk image
+  this takes no space.
+- **QEMU's own memory file never got huge pages.** It maps a `memory-backend-memfd` 4 KB
+  beside a 2 MB boundary. `selene` now makes the file itself and passes it as
+  `memory-backend-file` with `align=2M`. One thread touching 12 GB of memory that had
+  been given back needs 1.6 s with huge pages and 8 to 11 s without. This needs
+  `shmem_enabled` to be `advise` or `always` in
+  `/sys/kernel/mm/transparent_hugepage`. Without it, everything works, but slower.
+- **The virtual GPU doesn't get in the way.** QEMU's virtio-gpu code never forbids
+  discards. The GPU's buffers are the host's own memory, not the VM's. Pages that the
+  driver holds belong to it alone, so nothing else can be using them.
+- **Leave scattered memory alone while Windows works.** One version also searched for
+  free memory in small pieces when Windows was busy. It was taken out again: searching
+  holds up a processor for up to 40 ms, and a little more memory isn't worth that risk
+  in a game.
+- **Freed too early, memory would be lost data.** The driver keeps a chunk until the
+  host has answered, and when it stops, until the device has confirmed a reset.
+
+### Measured
+
+A 16 GB VM with 8 virtual CPUs on a PC in normal use. Memory is what the VM's
+memory file holds (`scripts/vm/memory-used.py`), which is exact and doesn't depend
+on which program has used a page. QEMU itself needs about 0.1 GB more.
+
+| Memory taken from Linux | Before | Now |
+|---|---|---|
+| 1 minute after switching it on | 16.0 GB | 4.2 GB |
+| 20 s after a program used 12 GB and closed | 16.0 GB | 5.4 GB |
+| 10 minutes later | 16.0 GB | 4.1 GB |
+
+| A program commits 12 GB at once and touches all of it | Driver off | On, Linux has memory free | On, Linux has little free |
+|---|---|---|---|
+| 1 thread | 1.4 s | 1.6 s | 7.5 and 17.8 s |
+| 8 threads | 0.35 s | 0.65 s | 11.0 s |
+
+The first two columns are medians of three. For the last one, Linux' file cache was filled first, see below.
+
+| The shooter demo at 1080p, 8 runs of 20 s each | Driver off, 16 GB | Driver on, 4.4 GB |
+|---|---|---|
+| Average, 1% low (medians) | 64.0, 49 fps | 64.0, 48 fps |
+| Loading a level (median) | 1.8 s | 1.9 s |
+| Runs with a frame over 100 ms | 1 | 0 |
+
+- With these rules no allocation failed and no page was wrong in any run. The least that
+  Windows had available, as far as the driver logged it, was 884 MB.
+- **Memory taken and given back during play:** other programs took 12 GB and closed, and the
+  driver took 8 GB back while the demo ran. In three runs of a minute it held 64 frames
+  per second, and the longest frame was 59 ms.
+- **An idle VM** used 15.5% of one processor with the driver and without it. The
+  driver's thread wakes up 42 times a second and needs 0.15% of one.
+- **Rare frames of 0.5 s and more** happen in this demo with the driver off, too. When other
+  programs keep the PC's drive busy, they last for seconds, on or off. The test
+  VM waits for the drive then, so compare games with `SCRATCH=1`.
+- **When the game's files were no longer cached** after an idle time, a level took 3 s to load instead of 1.7.
+- **Driver Verifier's** standard settings were on for both drivers during the memory,
+  Vulkan and recovery tests and an hour of mixed load on memory, files and the GPU, with
+  the memory driver stopped and started 5 times in every fourth round. No violation, no crash dump.
+
+### Not solved
+
+- **When Linux has little memory free, getting it back is much slower**: 0.7 to 1.7 GB a
+  second instead of 8 to 20. Linux uses free memory for its file cache, so this is common on
+  a PC that has been on for long. It then has to drop cached files and put 2 MB
+  pages together while the virtual CPU waits, mostly for 1 to 2 ms, at worst for 0.5 s, and once for 2.5 s under Driver Verifier. Pages of
+  4 KB have shorter waits, but one thread needs 11 to 13 s with them in any case. A game
+  that needs many GB can take some seconds longer to load. Freeing everything before a
+  game starts might hide that. It isn't built.
+- Task Manager and programs count held memory as in use.
+- Only an idle Windows gives up cached files and fragmented memory. While it installs
+  updates, for example, the VM can take all of its memory.
+- The figures come from `ZwQuerySystemInformation`. Microsoft doesn't document the fields used.
+  The driver checks that they make sense and otherwise frees everything.
+- Windows Update could offer another vendor's driver for this device. Ours names the exact
+  device and ranks itself higher, but this is untested.
+
+The idea of holding reported pages comes from the description of a
+[proposal for virtio-win](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1657).
+No code was taken from it.
 
 ## Building Windows drivers with lld: lessons
 

@@ -54,7 +54,7 @@ drivers.
 | Option | Default | |
 | --- | --- | --- |
 | `--dir DIR` | `~/.local/share/selene/windows` | Where the VM lives. Selene remembers it for the other commands. They accept `--dir` too, so you can have several VMs |
-| `--memory GB` | up to 24 | At most half of your memory |
+| `--memory GB` | up to 24 | At most half of your memory. An idle VM [takes less](#memory) |
 | `--cpus N` | up to 8 | At most half of your CPU threads |
 | `--disk GB` | 256 | The largest size. The file only takes what Windows uses |
 | `--games-dir DIR` | none | Adds drive G: for games, kept in this directory, for example on another SSD |
@@ -176,6 +176,40 @@ to ask for a restart.
 (`New-FileCatalog`) and signs it and the driver (`Set-AuthenticodeSignature`),
 so Microsoft's `signtool` and `Inf2Cat` are neither needed nor shared. Each VM
 makes its own certificate and destroys the private key right after signing.
+
+## Memory
+
+`--memory` is the most that the VM can take from your computer. Windows gives back
+what it doesn't use, and gets it again at once when a program needs it. There is
+nothing to set up. `selene status` and the button with the moon show how much the
+VM takes now.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/memory-dark.svg">
+    <img src="../docs/assets/memory-light.svg" width="760" alt="Line chart of the memory that a 16 GB VM takes over 13 minutes. Before, it rises to 16 GB in half a minute and stays there. Now it falls to 4.2 GB, rises to 16 GB while a program uses 12 GB, and falls to 4.1 GB when that program closes">
+  </picture>
+</p>
+
+- **Task Manager shows memory that was given back as "In use"** and as "Committed".
+  Windows has no other name for it. An idle VM showed 14.2 of 16 GB in use there, while
+  it took 4.1 GB from Linux. When a program needs more than the 2 GB that show as
+  available, the rest comes back by itself.
+- **A program that asks how much memory is free** gets the same answer, about 2 GB. A
+  game that adapts to that figure when it starts may choose smaller settings. We
+  haven't seen one that does.
+- **Windows keeps fewer files cached** after it was idle, so the first start of a
+  program after a long break reads from the disk again. While Windows is busy, its
+  file cache can grow as usual.
+- **Windows is sometimes busy by itself**, for example with updates. It then takes more,
+  and gives it back when it is done.
+- **Setup gives Windows a page file as large as its memory**, and leaves it alone if
+  you have set its size yourself. On your drive it takes no space until Windows uses it.
+  After you raise `--memory`, run `selene update-drivers` to make it larger too.
+- **If Linux has little memory free**, for example because it caches files, it has to
+  make room first. A program that took 12 GB at once then needed 8 to 18 seconds instead of
+  1 to 2. Loading a large game can take a little longer.
+- **A VM from an earlier version** needs `selene update-drivers` once.
 
 ## Safety
 

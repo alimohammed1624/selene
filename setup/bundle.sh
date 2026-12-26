@@ -20,9 +20,10 @@ if [[ -e $out && ! -f $out/manifest.json ]] && [[ -n $(ls -A "$out" 2>/dev/null)
   echo "$out exists and is not a bundle" >&2; exit 1
 fi
 new=$(mktemp -d "$(realpath -m "$out").XXXXXX"); trap 'rm -rf "$new"' EXIT; chmod 755 "$new"
-mkdir -p "$new"/{driver,vulkan,licenses,components}
+mkdir -p "$new"/{driver,memory,vulkan,licenses,components}
 
 install -m644 "$build"/kmd/selene.{sys,inf} "$build"/mesa/out/{vulkan_virtio.dll,virtio_icd.x86_64.json} "$new/driver/"
+install -m644 "$build"/memory/selene_memory.{sys,inf} "$new/memory/"
 install -m644 "$build"/vulkan/out/{vulkan-1.dll,vulkaninfo.exe,vkcube.exe} "$new/vulkan/"
 install -m644 "$root/LICENSE" "$new/licenses/Selene-MIT.txt"
 install -m644 "$root"/setup/licenses/{Apache-2.0,Mesa}.txt "$new/licenses/"
@@ -57,6 +58,8 @@ khronos = ("vulkan-sdk-1.4.370.0", "Apache-2.0", "licenses/Apache-2.0.txt")
 owners = {
     "driver/selene.sys": ("selene", version, "MIT", "licenses/Selene-MIT.txt"),
     "driver/selene.inf": ("selene", version, "MIT", "licenses/Selene-MIT.txt"),
+    "memory/selene_memory.sys": ("selene", version, "MIT", "licenses/Selene-MIT.txt"),
+    "memory/selene_memory.inf": ("selene", version, "MIT", "licenses/Selene-MIT.txt"),
     "driver/vulkan_virtio.dll": ("mesa-venus", mesa, "MIT", "licenses/Mesa.txt"),
     "driver/virtio_icd.x86_64.json": ("mesa-venus", mesa, "MIT", "licenses/Mesa.txt"),
     "vulkan/vulkan-1.dll": ("vulkan-loader", *khronos),

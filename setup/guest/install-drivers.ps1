@@ -1,5 +1,6 @@
-# Installs a driver bundle in the VM: signs and installs Selene's display driver,
-# then runs install.ps1 of every other component. Exit code 3010 asks for a restart.
+# Installs a driver bundle in the VM: signs and installs Selene's display driver
+# and the one that gives unused memory back to Linux, then runs install.ps1 of
+# every other component. Exit code 3010 asks for a restart.
 # Usage: install-drivers.ps1 [-Bundle DIRECTORY]
 param([string]$Bundle = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
@@ -17,9 +18,11 @@ function Run {
 # A new certificate signs this build and its private key is then destroyed, so
 # nothing else can be signed with it. Everything used here ships with Windows.
 $subject = 'CN=Selene local driver signing'
-$package = Join-Path $env:TEMP "selene-driver-$PID"
-Remove-Item $package -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $Bundle 'driver') $package -Recurse
+$packages = @{ selene = 'driver' }
+if (Test-Path (Join-Path $Bundle 'memory')) { $packages.selene_memory = 'memory' }    # older bundles have none
+$work = Join-Path $env:TEMP "selene-drivers-$PID"
+Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $work | Out-Null
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\LocalMachine\My `
     -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)
 try {
@@ -33,24 +36,52 @@ try {
         $result = Set-AuthenticodeSignature -FilePath $file -Certificate $cert -HashAlgorithm SHA256
         if ($result.Status -ne 'Valid') { throw "signing ${file}: $($result.StatusMessage)" }
     }
-    Sign "$package\selene.sys"
-    New-FileCatalog -Path $package -CatalogFilePath "$env:TEMP\selene-$PID.cat" -CatalogVersion 2.0 | Out-Null
-    Move-Item "$env:TEMP\selene-$PID.cat" "$package\selene.cat" -Force
-    Sign "$package\selene.cat"
+    foreach ($name in $packages.Keys) {
+        $package = "$work\$name"
+        Copy-Item (Join-Path $Bundle $packages[$name]) $package -Recurse
+        Sign "$package\$name.sys"
+        New-FileCatalog -Path $package -CatalogFilePath "$work\$name.cat" -CatalogVersion 2.0 | Out-Null
+        Move-Item "$work\$name.cat" $package
+        Sign "$package\$name.cat"
+    }
 } finally {
     Remove-Item "Cert:\LocalMachine\My\$($cert.Thumbprint)" -DeleteKey
 }
 
 # Windows keeps an old build with the same version, so remove ours first.
-$published = $null
-foreach ($line in (pnputil /enum-drivers)) {
-    if ($line -match '(oem\d+\.inf)') { $published = $Matches[1] }
-    elseif ($line -match '\sselene\.inf\s*$' -and $published) { Run pnputil /delete-driver $published /uninstall /force | Out-Null; $published = $null }
+foreach ($name in $packages.Keys) {
+    $published = $null
+    foreach ($line in (pnputil /enum-drivers)) {
+        if ($line -match '(oem\d+\.inf)') { $published = $Matches[1] }
+        elseif ($line -match "\s$name\.inf\s*$" -and $published) { Run pnputil /delete-driver $published /uninstall /force | Out-Null; $published = $null }
+    }
+    Run pnputil /add-driver "$work\$name\$name.inf" /install | Out-Null
 }
-Run pnputil /add-driver "$package\selene.inf" /install | Out-Null
-Remove-Item $package -Recurse -Force
+Remove-Item $work -Recurse -Force
 Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher |
     Where-Object { $_.Subject -eq $subject -and $_.Thumbprint -ne $cert.Thumbprint } | Remove-Item
+
+# Windows counts memory that was given back as promised to a program, and promises
+# no more than its memory and page file together. So make the page file as large as
+# the memory. It takes no space on the host until Windows writes to it. A size that
+# somebody else chose stays.
+if ($packages.selene_memory) {
+    $computer = Get-CimInstance Win32_ComputerSystem
+    $file = Get-CimInstance Win32_PageFileSetting | Select-Object -First 1
+    $key = 'HKLM:\SOFTWARE\Selene'
+    $ours = (Get-ItemProperty $key -ErrorAction SilentlyContinue).PageFileMB
+    $free = (Get-PSDrive $env:SystemDrive[0]).Free / 1MB
+    $size = [uint32][math]::Min([math]::Ceiling($computer.TotalPhysicalMemory / 1MB), $free / 4)
+    if ($computer.AutomaticManagedPagefile -or ($file -and $ours -and $file.InitialSize -eq $ours -and $size -gt $ours)) {
+        Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $false }
+        $file = Get-CimInstance Win32_PageFileSetting | Select-Object -First 1
+        if (-not $file) { $file = New-CimInstance Win32_PageFileSetting -Property @{ Name = "$env:SystemDrive\pagefile.sys" } }
+        Set-CimInstance -InputObject $file -Property @{ InitialSize = $size; MaximumSize = 2 * $size }
+        if (-not (Test-Path $key)) { New-Item $key | Out-Null }
+        Set-ItemProperty $key PageFileMB $size
+        $restart = $true
+    }
+}
 
 # The Vulkan loader, which graphics card installers normally add, and test programs.
 New-Item -ItemType Directory -Force $home_ | Out-Null

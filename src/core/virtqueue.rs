@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicU16, Ordering, fence};
 const DESC_NEXT: u16 = 1;
 const DESC_WRITE: u16 = 2;
 const USED_NO_NOTIFY: u16 = 1;
+const AVAIL_NO_INTERRUPT: u16 = 1;
 /// The largest queue the virtio specification allows.
 const MAX_SIZE: u16 = 1 << 15;
 /// 16-bit units in one descriptor: address (4), length (2), flags, next.
@@ -109,6 +110,9 @@ impl<'m, T> Virtqueue<'m, T> {
         [0, avail_offset(self.size), used_offset(self.size)]
             .map(|words| self.address.wrapping_add((words as u64).wrapping_mul(2)))
     }
+    pub fn size(&self) -> u16 {
+        self.size
+    }
     pub fn num_free(&self) -> u16 {
         self.num_free
     }
@@ -159,6 +163,12 @@ impl<'m, T> Virtqueue<'m, T> {
         // Publish the index before reading the flags, or both sides can sleep.
         fence(Ordering::SeqCst);
         self.load(used_offset(self.size)) & USED_NO_NOTIFY == 0
+    }
+
+    /// Ask the device not to interrupt, because the driver looks for completed
+    /// requests by itself.
+    pub fn without_interrupts(&self) {
+        self.store(avail_offset(self.size), AVAIL_NO_INTERRUPT);
     }
 
     /// The next completed request, if there is one.
@@ -400,6 +410,9 @@ mod tests {
         device.set(used_offset(SIZE), 1);
         vq.add(&s, &[], 1).unwrap();
         assert!(!vq.should_kick());
+        assert_eq!(device.get(usize::from(SIZE) * 8), 0);
+        vq.without_interrupts();
+        assert_eq!(device.get(usize::from(SIZE) * 8), 1);
         let head = device.take();
         device.complete(head.into(), 0);
         assert_eq!(vq.pop(), done(1, 0));

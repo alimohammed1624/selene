@@ -15,6 +15,9 @@ const POOL_TAG: u32 = u32::from_le_bytes(*b"Sele");
 /// error here, unlike in `alloc::boxed::Box`.
 pub struct PoolBox<T>(NonNull<T>);
 
+// SAFETY: it owns the value, like `Box`.
+unsafe impl<T: Send> Send for PoolBox<T> {}
+
 impl<T> PoolBox<T> {
     pub fn new(value: T) -> Option<Self> {
         const { assert!(align_of::<T>() <= 16) }; // all that ExAllocatePool2 promises
@@ -449,7 +452,11 @@ impl Event {
     /// At IRQL <= DISPATCH_LEVEL.
     pub fn set(&self) {
         // SAFETY: init ran; the kernel serialises access.
-        unsafe { KeSetEvent(self.0.get(), 0, FALSE) };
+        unsafe { KeSetEvent(self.as_ptr(), 0, FALSE) };
+    }
+    /// For calling Windows directly.
+    pub fn as_ptr(&self) -> *mut KEVENT {
+        self.0.get()
     }
     /// Whether it was set in time. Call below DISPATCH_LEVEL.
     pub fn wait(&self, milliseconds: u32) -> bool {
@@ -462,10 +469,10 @@ impl Event {
     }
 }
 
-const KERNEL_MODE: KPROCESSOR_MODE = 0;
+pub const KERNEL_MODE: KPROCESSOR_MODE = 0;
 
 /// Negative means from now, in units of 100 ns.
-fn relative_time(milliseconds: u32) -> LARGE_INTEGER {
+pub fn relative_time(milliseconds: u32) -> LARGE_INTEGER {
     LARGE_INTEGER { QuadPart: i64::from(milliseconds).saturating_mul(-10_000) }
 }
 

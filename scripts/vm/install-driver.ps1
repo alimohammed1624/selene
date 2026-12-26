@@ -33,7 +33,8 @@ foreach ($line in (pnputil /enum-drivers)) {
     }
 }
 Run pnputil /add-driver "$pkg\$Name.inf" /install
-Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'PCI\VEN_1AF4&DEV_1050*' | ForEach-Object {
+$device = if ($Name -eq 'selene_memory') { '1045' } else { '1050' }
+Get-PnpDevice -PresentOnly | Where-Object InstanceId -like "PCI\VEN_1AF4&DEV_$device*" | ForEach-Object {
     $problem = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data
     $status = (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_ProblemStatus).Data
     '{0}: {1}, problem {2}, status 0x{3:x8}' -f $_.FriendlyName, $_.Status, $problem, $status
