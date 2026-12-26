@@ -317,19 +317,20 @@ SIGNED_OUT = (1, 2, 12)
 ELSEWHERE, DISCONNECTED = 5, 11         # Windows was opened from another place, or somebody disconnected the session
 
 
-def come_back(selene, machine, server, app, reason):
-    """Windows closed the session. True once it is there again after a restart or a fault."""
+def come_back(selene, machine, vm, server, app, reason):
+    """Windows closed the session. True once it is there again after a restart or a fault,
+    in the same QEMU: a new one belongs to another command, which may want the session."""
     if reason in (ELSEWHERE, DISCONNECTED):
         return False
     selene.say("Windows closed the connection. Waiting to see whether it comes back")
     begin, down = time.monotonic(), reason not in SIGNED_OUT
-    while machine.pid() and app.poll() is None and time.monotonic() - begin < 900:
+    while machine.pid() == vm and app.poll() is None and time.monotonic() - begin < 900:
         if server.process.poll() is not None:
             raise server.failure()
         if not selene.rdp_answers(machine, 1):
             down = True         # a restart stops Remote Desktop within seconds, signing out doesn't
         elif down or time.monotonic() - begin > 20:
-            return down
+            return down and machine.pid() == vm
         time.sleep(0.5)
     return False
 
@@ -408,7 +409,7 @@ def stream(selene, machine, options):
                 losses += 1
                 if losses > 5:
                     raise selene.Problem(f"Remote Desktop doesn't let Moonlight's server in (code {event['code']:#x}). Details are in {machine.path('stream.log')}", "freerdp")
-                if not come_back(selene, machine, server, window, event["reason"]):
+                if not come_back(selene, machine, vm, server, window, event["reason"]):
                     signed_out, elsewhere = event["reason"] in SIGNED_OUT, event["reason"] == ELSEWHERE
                     break
                 try:

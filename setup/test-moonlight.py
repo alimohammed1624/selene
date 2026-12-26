@@ -112,4 +112,15 @@ def closes(reason):
 assert closes(moonlight.ELSEWHERE) == (True, False)
 assert closes(moonlight.DISCONNECTED) == (False, True)
 
+# Windows comes back in the same QEMU. A new one belongs to another command, even if nobody saw the old one end.
+def comes_back(*pids):
+    pids = list(pids)
+    machine = types.SimpleNamespace(pid=lambda: pids.pop(0) if len(pids) > 1 else pids[0])
+    selene = types.SimpleNamespace(say=lambda *_: None, rdp_answers=lambda *_: True)
+    running = types.SimpleNamespace(poll=lambda: None)
+    return moonlight.come_back(selene, machine, 1, types.SimpleNamespace(process=running), running, 0)
+
+
+assert comes_back(1) and not comes_back(2) and not comes_back(1, 2) and not comes_back(None)
+
 print("setup/moonlight.py: all checks passed")

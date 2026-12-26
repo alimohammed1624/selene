@@ -1586,6 +1586,7 @@ def play_window(machine, options):
         "Shut down from the Windows start menu when you are done.")
     machine.boot(window="gtk,gl=on,window-close=off,show-menubar=off," + ("full-screen=on,zoom-to-fit=on" if options.full_screen else "zoom-to-fit=off"))
     machine.locked.close()      # so that "selene stop" works meanwhile
+    end_session(machine)        # what showed Windows before may still wait for it to come back
     taken = take_session(machine, "play")
     # Games that turn the view need a mouse that reports movement, not positions.
     machine.qmp(("device_del", {"id": "pointer"}), ("device_add", {"driver": "usb-mouse", "id": "mouse", "bus": "usb.0"}))
