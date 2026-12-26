@@ -997,7 +997,7 @@ def status(machine, options):
     if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
         return say("Problem:    Windows is paused because the drive with its disk is full. Free some space, then run: selene start")
     if pid and config["stage"] == "ready":
-        say(f"GPU:        {guest_gpu(machine) or 'not working in Windows'}")
+        say(f"GPU:        {guest_gpu(machine) or 'not working in Windows. If it stays like that, run: selene update-drivers'}")
         say(f"Desktop:    {connect_address(machine)}:{config['rdp_port']} (RDP), user name selene, password in {machine.path('password')}")
         say(f"SSH:        ssh -p {config['ssh_port']} -i {machine.path('id')} selene@127.0.0.1")
 
