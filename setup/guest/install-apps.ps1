@@ -1,6 +1,6 @@
 # Installs the helper that lists and opens programs for the client: compiles
 # selene-apps.cs and selene-mouse.cs, lets Remote Desktop show single programs, and starts the helper
-# whenever the user signs in. Safe to run again.
+# and its part for the mouse whenever the user signs in. Safe to run again.
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $env:ProgramFiles 'Selene'
 $program = Join-Path $folder 'selene-apps.exe'
@@ -10,7 +10,9 @@ $output = & $compiler /nologo /optimize /target:winexe "/out:$new" /r:System.Web
 if ($LASTEXITCODE) { throw "The helper could not be compiled: $output" }
 
 $task = 'Selene apps'
+$mouse = 'Selene mouse'
 Stop-ScheduledTask $task -ErrorAction SilentlyContinue
+Stop-ScheduledTask $mouse -ErrorAction SilentlyContinue
 Get-Process selene-apps -ErrorAction SilentlyContinue | Stop-Process -Force
 for ($i = 0; $i -lt 20; $i++) { try { Move-Item $new $program -Force; break } catch { if ($i -eq 19) { throw }; Start-Sleep -Milliseconds 250 } }
 
@@ -23,7 +25,13 @@ Set-ItemProperty $list Path $program
 Set-ItemProperty $list CommandLineSetting 0
 
 $user = "$env:COMPUTERNAME\$env:USERNAME"
-Register-ScheduledTask $task -Force -Action (New-ScheduledTaskAction -Execute $program) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
+$atLogOn = New-ScheduledTaskTrigger -AtLogOn -User $user
+Register-ScheduledTask $task -Force -Action (New-ScheduledTaskAction -Execute $program) -Trigger $atLogOn `
     -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited) `
     -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) | Out-Null
+# With administrator rights, or games that have them would not get the movement. Parallel: each session has its own.
+Register-ScheduledTask $mouse -Force -Action (New-ScheduledTaskAction -Execute $program -Argument mouse) -Trigger $atLogOn `
+    -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest) `
+    -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel) | Out-Null
 Start-ScheduledTask $task
+Start-ScheduledTask $mouse

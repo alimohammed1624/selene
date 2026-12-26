@@ -25,11 +25,15 @@ static class SeleneApps
 {
     const int IconSize = 128;
 
-    static void Main()
+    static void Main(string[] arguments)
     {
+        // Moving the mouse is a process of its own with administrator rights: Windows ignores movement
+        // from a program without them while one that has them is in front. The programs opened here
+        // must not get these rights.
+        bool mouse = arguments.Length == 1 && arguments[0] == "mouse";
         // One per session is enough. Remote Desktop starts it again on every connection.
         bool first;
-        using (new Mutex(true, @"Local\selene-apps", out first))
+        using (new Mutex(true, mouse ? @"Local\selene-mouse" : @"Local\selene-apps", out first))
         {
             if (!first) return;
             SetProcessDpiAwarenessContext((IntPtr)(-4));
@@ -37,6 +41,11 @@ static class SeleneApps
             // stands in for the desktop in the first kind. This may run before either.
             bool single = false;
             for (int i = 0; i < 600 && !(single = Runs("rdpinit")) && !Runs("explorer"); i++) Thread.Sleep(100);
+            if (mouse)
+            {
+                if (!single) SeleneMouse.Serve();
+                return;
+            }
             if (single)
             {
                 // Nothing lasting: this changes only the running session.
@@ -47,7 +56,6 @@ static class SeleneApps
                 thread.IsBackground = true;
                 thread.Start();
             }
-            else SeleneMouse.Listen();
             string name = "selene-apps-" + (single ? "windows" : "desktop");
             while (true)
             {
