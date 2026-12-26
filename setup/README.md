@@ -160,8 +160,9 @@ Moonlight by itself, so you never type a PIN. Close Moonlight, for example with
 Ctrl+Alt+Shift+Q, and the stream ends. Windows keeps running.
 
 - **Install Moonlight first**: the package `moonlight-qt`, or `com.moonlight_stream.Moonlight`
-  from Flathub. You also need FreeRDP 3.15, GStreamer 1.24 with its "bad" plugins, and a
-  GPU that encodes H.264 or H.265. `stream` names the package if something is missing.
+  from Flathub. The Snap doesn't work. You also need FreeRDP 3.15, GStreamer 1.24 with
+  its "bad" plugins, and a GPU that encodes H.264 or H.265. `stream` names the package if
+  something is missing.
 - **The mouse, keyboard and up to four gamepads work**, with vibration. Games that turn the
   view with the mouse get its movement.
 - **Picture size, frame rate and quality** are what you set in Moonlight. If you never

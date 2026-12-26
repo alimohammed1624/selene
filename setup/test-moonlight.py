@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests moonlight.py without a VM: reading Moonlight's settings, and pairing with a server and a Moonlight that are not the real ones."""
-import base64, hashlib, importlib.util, queue, sys, tempfile, types
+import base64, hashlib, importlib.util, os, queue, sys, tempfile, types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -122,5 +122,40 @@ def comes_back(*pids):
 
 
 assert comes_back(1) and not comes_back(2) and not comes_back(1, 2) and not comes_back(None)
+
+# A Moonlight that never saves anything where we look is not tried again and again.
+with tempfile.TemporaryDirectory() as place:
+    app, server.state, server.clients, starts = App(Path(place, "Moonlight.conf")), Path(place), [], []
+    Path(place, "server.crt").write_text(pem(OURS))
+
+    def accepted(*arguments, **_options):
+        starts.append(arguments)
+        events.put({"event": "paired", "clients": ["NEW"]})
+        polls = iter([None, None])
+        return types.SimpleNamespace(poll=lambda: next(polls, 0), terminate=lambda: None, wait=lambda _time=None: 0)
+
+    app.start = accepted
+    try:
+        moonlight.pair(selene, server, app)
+        raise AssertionError("should have failed")
+    except Problem as problem:
+        assert problem.code == "pairing" and str(app.settings) in str(problem) and len(starts) == 2 and orders.count({"unpair": "NEW"}) == 2
+
+    # A Snap is such a Moonlight. Another one that is installed too is taken instead.
+    for name in ("snap", "moonlight-qt"):
+        Path(place, name).write_text("#!/bin/sh\n")
+        Path(place, name).chmod(0o755)
+    Path(place, "moonlight").symlink_to("snap")
+    selene.xdg, usual = lambda *_: Path(place), os.environ["PATH"]
+    os.environ["PATH"] = place
+    try:
+        assert moonlight.Moonlight(selene).command == [f"{place}/moonlight-qt"]
+        Path(place, "moonlight-qt").unlink()
+        moonlight.Moonlight(selene)
+        raise AssertionError("should have failed")
+    except Problem as problem:
+        assert problem.code == "no-moonlight" and "Snap" in str(problem)
+    finally:
+        os.environ["PATH"] = usual
 
 print("setup/moonlight.py: all checks passed")

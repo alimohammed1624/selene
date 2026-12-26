@@ -79,12 +79,15 @@ class Moonlight:
     def __init__(self, selene):
         flatpak = Path.home() / f".var/app/{FLATPAK}/config"
         kinds = []
-        if program := shutil.which("moonlight") or shutil.which("moonlight-qt"):
-            kinds.append(([program], selene.xdg("XDG_CONFIG_HOME", ".config") / SETTINGS))
+        found = [program for name in ("moonlight", "moonlight-qt") if (program := shutil.which(name))]
+        usable = [program for program in found if Path(program).resolve().name != "snap"]      # a Snap's command is a link to snap
+        if usable:
+            kinds.append(([usable[0]], selene.xdg("XDG_CONFIG_HOME", ".config") / SETTINGS))
         if shutil.which("flatpak") and selene.run("flatpak", "info", FLATPAK).returncode == 0:
             kinds.append((["flatpak", "run", "--die-with-parent", FLATPAK], flatpak / SETTINGS))
         if not kinds:
-            raise selene.Problem(f"Moonlight is missing. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "no-moonlight")
+            reason = "Moonlight is installed as a Snap, which keeps its settings to itself, so Selene can't pair it" if found else "Moonlight is missing"
+            raise selene.Problem(f"{reason}. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "no-moonlight")
         # With both, take the one that has been used.
         self.command, self.settings = next((kind for kind in kinds if kind[1].is_file()), kinds[0])
 
@@ -237,6 +240,7 @@ def pair(selene, server, moonlight):
     if mine in server.clients:
         return
     selene.say("Pairing Moonlight with Windows")
+    known, unseen = moonlight.read(), 0
     # Moonlight can't use about 1 in 16 pairing keys, and then calls the PIN wrong. The server tells.
     for _ in range(8):
         pin, before = f"{secrets.randbelow(10000):04}", set(server.clients)
@@ -257,8 +261,15 @@ def pair(selene, server, moonlight):
         finally:
             finish(app)
         # Another program on this computer may have seen the PIN and been faster. It must not stay.
-        for stranger in set(server.clients) - before:
+        strangers = set(server.clients) - before
+        for stranger in strangers:
             server.tell({"unpair": stranger})
+        server.clients = [client for client in server.clients if client not in strangers]       # the same one may come back
+        # Moonlight saves something each time. If it never does, more tries don't help.
+        unseen += bool(strangers) and moonlight.read() == known
+        if unseen == 2:
+            raise selene.Problem(f"Moonlight was paired with Windows, but didn't save that in {moonlight.settings}. It seems to keep its settings elsewhere, "
+                                 f"so Selene can't use it. Install the package moonlight-qt, or {FLATPAK} from Flathub.", "pairing")
     raise selene.Problem(f"Moonlight could not be paired with Windows. If its window is open, close it and try again. Details are in {server.machine.path('stream.log')}", "pairing")
 
 
