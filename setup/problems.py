@@ -79,5 +79,5 @@ def remote(selene, machine):
 
 
 def memory(selene, machine):
-    if not selene.gives_back(machine):
+    if not selene.gives_back(machine)[0]:
         raise selene.Problem("Windows can't give it back, because the driver for that is missing or doesn't work. Update the drivers.", "drivers")

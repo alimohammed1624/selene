@@ -58,7 +58,7 @@ Steam's games with their icons, and opens programs in the user's session.
 `setup/guest/selene-programs.cs` is compiled into the same file. PowerShell loads it over
 SSH as a library, so it runs as administrator: it lists folders, looks at what a program
 draws with, and measures whether a program uses the GPU. For that, Selene's Vulkan driver
-has to be loaded in the program, and Windows has to have counted GPU time for it.
+has to be loaded in the program, and Linux has to have counted GPU time for it.
 
 ### Two Windows sessions
 

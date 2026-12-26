@@ -137,7 +137,7 @@ in Windows. Choose it again to undo it.
 - **Programs that also draw with Direct2D may not open any more**, like Paint.NET 5.2. Selene
   warns before it adds the files, and offers to remove them when a program closes at once.
 - **Windows' own programs and Store apps** don't offer it. Windows protects their folders.
-- **The mark on the program tells what was measured.** A filled "GPU" means that Windows
+- **The mark on the program tells what was measured.** A filled "GPU" means that Linux
   counted GPU time for it when it was last open. An outlined one means that it wasn't opened
   since. "GPU !" means that it didn't use the GPU, or that an update replaced the files.
 - **Programs in the same folder share the files**, so they are all set up together.

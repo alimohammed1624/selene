@@ -1693,7 +1693,7 @@ def check(machine, options):
 
 def direct3d(machine, path, action=None):
     folder = "$env:ProgramFiles\\Selene\\components\\d3d"
-    quoted = path.replace("'", "''")
+    quoted = re.sub("(['\u2018-\u201b])", r"\1\1", path)            # PowerShell takes all of these as quotes
     answer = machine.ssh(f"if (-not (Test-Path \"{folder}\")) {{ exit 9 }}; "
                          f"powershell -NoProfile -ExecutionPolicy Bypass -File \"{folder}\\selene-d3d.ps1\" '{quoted}' -Source \"{folder}\\x64\"{f' -{action}' if action else ''}; exit $LASTEXITCODE", 300)
     if answer.returncode == 9:
@@ -1767,8 +1767,13 @@ def remove(machine, options):
              "qmp.sock", "gamepad.sock", "gamepad.hold", *(f"gamepad{n}.{kind}" for n in (2, 3, 4) for kind in ("sock", "hold")), "mouse.sock", "screen.png", "session", "session.log", "stream.log", "apps.json", "added.json", "gpu.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
     icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]
-    if (games := machine.config.get("games_disk")) and os.path.lexists(games):
-        present.insert(0, Path(games))
+    # A copy of a VM's folder still names the disk of the VM that it was copied from.
+    if games := machine.config.get("games_disk"):
+        if Path(games).name != f"selene-games-{machine.dir.name}.qcow2":
+            say(f"  The disk for games, {games}, stays, because another VM may use it", "note")
+            games = None
+        elif os.path.lexists(games):
+            present.insert(0, Path(games))
     if options.list:
         used = {str(path): path.lstat().st_blocks * 512 for path in present}
         return result("\n".join(f"{size(number):>9}  {path}" for path, number in used.items()), files=used, dir=str(machine.dir), games=games)

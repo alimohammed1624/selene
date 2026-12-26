@@ -37,6 +37,11 @@ function Find-Programs([string]$Folder) {
     $found
 }
 function Get-Hash([string]$File) { (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash }
+# Whether this file is one that Selene put there, or a broken rest of it: a power cut can leave one.
+function Test-Ours([string]$File, $Entry) {
+    if ((@($Entry.sha256) + @($Entry.earlier)) -contains (Get-Hash $File)) { return $true }
+    $Entry.original -and (Test-Path -LiteralPath ($File + $suffix)) -and -not (Get-Machine $File)
+}
 
 $item = Get-Item -LiteralPath $Path
 if ($item.PSIsContainer -and (Test-Path -LiteralPath (Join-Path $item.FullName $record))) { $folders = @($item.FullName) }
@@ -65,8 +70,7 @@ if ($Remove) {
         if ($names -notcontains $file.name) { throw "$list names an unexpected file: $($file.name)" }
         $at = Join-Path $folder $file.name; $kept = $at + $suffix
         # A game update may have replaced ours since. Its file is the newer original.
-        $ours = (Test-Path -LiteralPath $at) -and (Get-Hash $at) -eq $file.sha256
-        if ($ours) { Remove-Item -LiteralPath $at -Force }
+        if ((Test-Path -LiteralPath $at) -and (Test-Ours $at $file)) { Remove-Item -LiteralPath $at -Force }
         if ($file.original -and (Test-Path -LiteralPath $kept)) {
             if (Test-Path -LiteralPath $at) { Remove-Item -LiteralPath $kept -Force } else { Move-Item -LiteralPath $kept $at }
         }
@@ -83,13 +87,25 @@ if ($programs) {
 foreach ($name in $names) { if (-not (Test-Path -LiteralPath (Join-Path $Source $name))) { throw "$name is missing from $Source" } }
 $before = @{}; if ($installed) { foreach ($file in $installed.files) { $before[$file.name] = $file } }
 $files = foreach ($name in $names) {
-    $from = Join-Path $Source $name; $to = Join-Path $folder $name; $old = $before[$name]; $original = [bool]($old -and $old.original)
-    if ((Test-Path -LiteralPath $to) -and -not ($old -and (Get-Hash $to) -eq $old.sha256)) {
-        Move-Item -LiteralPath $to ($to + $suffix) -Force; $original = $true
-    }
-    [pscustomobject]@{ name = $name; from = $from; to = $to; sha256 = Get-Hash $from; original = $original }
+    $from = Join-Path $Source $name; $to = Join-Path $folder $name; $old = $before[$name]; $sha256 = Get-Hash $from
+    $theirs = (Test-Path -LiteralPath $to) -and -not ($old -and (Test-Ours $to $old))
+    [pscustomobject]@{ name = $name; from = $from; to = $to; new = $to + '.selene-new'; theirs = $theirs; sha256 = $sha256
+        # Until every file is replaced, the ones from last time are ours as well.
+        earlier = [string[]]@(@($old.sha256) + @($old.earlier) | Where-Object { $_ -and $_ -ne $sha256 } | Select-Object -Unique)
+        original = $theirs -or [bool]$old.original -or (Test-Path -LiteralPath ($to + $suffix)) }
 }
-# Write the record first, so that an interrupted copy can be undone.
-@{ version = 1; files = @($files | Select-Object name, sha256, original) } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $list -Encoding UTF8
-foreach ($file in $files) { Copy-Item -LiteralPath $file.from $file.to -Force }
+# The program's own files must survive a full drive, a file in use or a power cut at any point. So
+# make the copies first, then write the record, which tells how to undo it, and only then swap.
+try {
+    foreach ($file in $files) { Copy-Item -LiteralPath $file.from $file.new -Force }
+    @{ version = 1; files = @($files | Select-Object name, sha256, earlier, original) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$list.new" -Encoding UTF8
+    if (@((Get-Content -LiteralPath "$list.new" -Raw | ConvertFrom-Json).files).Count -ne $names.Count) { throw "The drive with $folder is full" }
+    Move-Item -LiteralPath "$list.new" $list -Force
+    foreach ($file in $files) {
+        if ($file.theirs) { Move-Item -LiteralPath $file.to ($file.to + $suffix) -Force }
+        Move-Item -LiteralPath $file.new $file.to -Force
+    }
+} finally {
+    foreach ($left in @($files | ForEach-Object new) + "$list.new") { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force } }
+}
 "Installed in $folder"

@@ -67,7 +67,10 @@ def look(selene, machine):
     if not apps:
         return
     notes = selene.saved(machine, STATE, {})
-    for app, state in zip(apps, windows(selene, machine, "States", json.dumps([app["target"] for app in apps]), seconds=120)):
+    states = []
+    for first in range(0, len(apps), 100):          # a command line in Windows has 32,767 characters at most
+        states += windows(selene, machine, "States", json.dumps([app["target"] for app in apps[first:first + 100]]), seconds=120)
+    for app, state in zip(apps, states):
         # An update can also move the program to a new folder, without the files.
         state = "replaced" if state == "none" and notes.get(app["id"], {}).get("files") else state
         if state != "none" and notes.get(app["id"], {}).get("files") != state:
@@ -128,6 +131,9 @@ def set_up(selene, machine, app, anyway):
                              hint="To add the files all the same, use --anyway. You can undo it.", draws=about["draws"])
     if not about["writable"]:
         raise selene.Problem(f"Nothing was added, because Windows doesn't allow changes to {about['folder']}.", "read-only")
+    if about["running"] and windows(selene, machine, "States", json.dumps([about["path"]])) != ["none"]:
+        # Windows doesn't let anyone replace files that are in use.
+        raise selene.Problem(f"{name} is open. Close it first, and wait a moment if it goes on in the background.", "still-open")
     selene.say(f"Adding DXVK and vkd3d-proton to {about['folder']}")
     selene.direct3d(machine, about["path"])
     if windows(selene, machine, "States", json.dumps([about["path"]])) != ["in place"]:
