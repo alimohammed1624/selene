@@ -50,12 +50,17 @@ the packages.
 
 ```sh
 git clone https://github.com/alimohammed1624/selene && cd selene
-setup/selene create --iso ~/Downloads/Win11.iso   # installs Windows, drivers and Remote Desktop
-setup/selene play                                 # opens it, with sound and your gamepad
+setup/selene install    # adds "selene" to your terminal and application menu
+selene                  # opens the window, which sets up Windows with you
 ```
 
-The first command took 20 to 30 minutes on our test PC and needs no input after
-you agree to start.
+Setting up Windows took 20 to 30 minutes on our test PC. The window needs GTK 4.14
+and libadwaita 1.5. It is downloaded (1 MB), or you can
+[build it yourself](client/README.md#build).
+
+Without the window, `setup/selene create --iso ~/Downloads/Win11.iso` and
+`setup/selene play` do the same in a terminal. [The setup guide](setup/README.md)
+has all commands.
 
 ### Open Windows programs from Linux
 
@@ -66,15 +71,6 @@ you agree to start.
   </picture>
 </p>
 
-Add `selene` to your terminal and your application menu. This downloads the
-window (1 MB), which needs GTK 4.14 and libadwaita 1.5. You can also
-[build it yourself](client/README.md#build).
-
-```sh
-setup/selene install
-selene
-```
-
 - **Programs open in their own windows** on your Linux desktop, several at once,
   with sound and a shared clipboard. Selene starts Windows when it is off.
 - **Any 64-bit program with DirectX 11 or 12 can use your GPU.** Right-click it and
@@ -84,8 +80,7 @@ selene
 - **Or play in [Moonlight](https://moonlight-stream.org).** One button, or `selene stream`,
   opens Windows in the Moonlight app on the same computer, already paired. See
   [the setup guide](setup/README.md#play-in-moonlight).
-- **It can also set up Windows for you**, instead of the `create` command above, and
-  everyday things like settings, driver updates and a check for problems are in it too.
+- **Everyday things are in it too:** settings, driver updates and a check for problems.
 
 <p align="center">
   <img src="client/assets/windows-apps.png" width="800" alt="Notepad, Calculator and File Explorer from Windows in their own windows beside each other on a Linux desktop">
@@ -116,7 +111,7 @@ selene
 | DirectX 11 | ✅ The same Unreal Engine game and a Unity 6 game draw through DXVK |
 | A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
 | A window for opening programs | ✅ Windows programs in their own windows on KDE Plasma's window manager, and Steam games. See [what was tested](setup/README.md#known-limits) |
-| Giving unused memory back | ✅ An idle 16 GB VM takes about 4 GB instead of 16, and programs get the rest back at once. See [the measurements](setup/README.md#memory) |
+| Giving unused memory back | ✅ An idle 16 GB VM takes about 4 GB instead of 16, and programs get the rest back when they need it, more slowly if Linux itself is short of memory. See [the measurements](setup/README.md#memory) |
 | One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
 | Playing in the Moonlight app | ✅ On the same computer only, with sound, mouse and up to four gamepads. [How it compares](setup/README.md#play-in-moonlight) |
 | 32-bit games, DirectX 9 | Untested |
