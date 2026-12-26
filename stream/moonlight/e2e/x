@@ -1,0 +1,3 @@
+#!/bin/bash
+# x COMMAND...: run one command inside the sandbox.
+. "$(dirname "$0")/env.sh"; sealed "$@"

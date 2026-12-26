@@ -1,0 +1,39 @@
+[workspace]
+
+[package]
+name = "selene-moonlight"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Shows a picture, plays sound and receives input in the stock Moonlight app"
+license = "MIT AND (MIT OR Apache-2.0)"
+publish = false
+
+[features]
+# Protocol experiments and deliberate faults for the end-to-end tests. Never enable it in a product.
+lab = ["dep:reed-solomon-erasure"]
+
+[dependencies]
+anyhow = "=1.0.105"
+crossbeam-channel = "=0.5.17"
+libc = "=0.2.189"
+openssl = "=0.10.83"
+reed-solomon-erasure = { version = "=6.0.0", optional = true }
+rusty_enet = "=0.4.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+toml = "=0.8.23"
+tracing = "=0.1.45"
+
+[dev-dependencies]
+tracing-subscriber = "=0.3.24"
+gstreamer = "=0.25.4"
+gstreamer-app = "=0.25.2"
+
+[[example]]
+name = "test_picture"
+required-features = ["lab"]
+
+
+# Tests do a lot of arithmetic.
+[profile.dev]
+opt-level = 1

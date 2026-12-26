@@ -1,0 +1,4 @@
+/run/
+/ref/
+target/
+e2e/pad.so

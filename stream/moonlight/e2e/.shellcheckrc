@@ -1,0 +1,4 @@
+# These scripts split words on purpose, to pass lists of options and process IDs, and read env.sh at run time.
+disable=SC1091,SC2046,SC2086
+# The rest is as meant: subshells keep their changes to themselves, and nsenter gets its commands as text.
+disable=SC2005,SC2016,SC2030,SC2031,SC2129,SC2209
