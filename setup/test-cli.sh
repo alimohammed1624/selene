@@ -50,6 +50,7 @@ python3 -I "$here/test-moonlight.py"
 
 # Single windows on several screens: the first screen named is 0,0 for Windows, so it must be the one at X11's 0,0.
 # Otherwise every click lands beside its window. FreeRDP lists the primary screen first, wherever it is.
+# shellcheck disable=SC2016  # the script expands it
 screens() {  # what FreeRDP lists, and the options that must follow
   printf '#!/bin/sh\n[ "$1" = /version ] && echo "version 3." || printf "%s"\n' "$1" > "$home/bin/xfreerdp3"; chmod +x "$home/bin/xfreerdp3"
   out=$(env -i PATH="$home/bin" DISPLAY=:none python3 -IB -c 'import importlib.machinery, importlib.util, sys
