@@ -576,6 +576,10 @@ they are touched.
   than the page file makes up for: programs can still commit all memory that isn't
   promised. Setup makes the page file as large as the memory. In the thin disk image
   this takes no space.
+- **A fixed page file can be smaller than Windows' own.** The first version always took a
+  quarter of the free space on `C:`, and twice that at most. With 3 GB free, that made
+  768 MB of 1.9 GB, and a program that could commit 11 GB before got only 7.9. Now
+  the size only changes if it doesn't shrink, and the limit is at least Windows' own.
 - **QEMU's own memory file never got huge pages.** It maps a `memory-backend-memfd` 4 KB
   beside a 2 MB boundary. `selene` now makes the file itself and passes it as
   `memory-backend-file` with `align=2M`. One thread touching 12 GB of memory that had

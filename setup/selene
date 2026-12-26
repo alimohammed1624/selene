@@ -831,7 +831,7 @@ def install_drivers(machine, bundle):
         result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()),
                      HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
     if result.returncode == 0:
-        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1'; exit $LASTEXITCODE", 900)
+        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}; exit $LASTEXITCODE", 900)
     if result.returncode not in (0, 3010 & 255, 3010):
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
@@ -845,7 +845,11 @@ def install_drivers(machine, bundle):
     if not gpu:
         raise Problem("The drivers are installed, but programs in Windows can't see your GPU. Run the same command again, or look at the device in Windows' Device Manager.")
     say(f"  Windows can use: {gpu}")
-    if gives_back(machine):
+    works, page_file = gives_back(machine)
+    if works and page_file < 0.75 * machine.config["memory"]:
+        say(f"  Note: Windows can give back at most {page_file:.1f} of its {machine.config['memory']} GB of memory, because its page file is no larger. "
+            f"To change that, free {4 * machine.config['memory']} GB on C: or enlarge a page file that you set up yourself, then run: selene update-drivers", "note")
+    elif works:
         say("  Windows gives memory that it doesn't use back to Linux")
     elif (bundle / "memory").is_dir():
         say("  Note: Windows can't give unused memory back, because its driver or device doesn't work", "note")
@@ -867,9 +871,11 @@ def guest_gpu(machine, seconds=20):
 
 
 def gives_back(machine):
-    """Whether the driver that gives memory back to Linux works."""
-    answer = machine.ssh("(Get-PnpDevice -PresentOnly -FriendlyName 'Selene Memory' -ErrorAction SilentlyContinue).Status")
-    return answer.stdout.strip() == "OK"
+    """Whether the driver that gives memory back to Linux works, and the size of
+    Windows' page file in GB. The driver never holds more than that."""
+    answer = machine.ssh("(Get-PnpDevice -PresentOnly -FriendlyName 'Selene Memory' -ErrorAction SilentlyContinue).Status; "
+                         "[int](Get-CimInstance Win32_PageFileUsage | Measure-Object AllocatedBaseSize -Sum).Sum").stdout.split()
+    return answer[:1] == ["OK"], int(answer[1]) / 1024 if len(answer) == 2 else 0
 
 
 def rdp_answers(machine, attempts=30):

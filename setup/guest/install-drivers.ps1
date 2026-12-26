@@ -1,8 +1,9 @@
 # Installs a driver bundle in the VM: signs and installs Selene's display driver
 # and the one that gives unused memory back to Linux, then runs install.ps1 of
 # every other component. Exit code 3010 asks for a restart.
-# Usage: install-drivers.ps1 [-Bundle DIRECTORY]
-param([string]$Bundle = $PSScriptRoot)
+# Usage: install-drivers.ps1 [-Bundle DIRECTORY] [-Memory GB]
+# -Memory is what the VM has after the restart, if that is not what it has now.
+param([string]$Bundle = $PSScriptRoot, [int]$Memory)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $home_ = Join-Path $env:ProgramFiles 'Selene'
@@ -63,20 +64,26 @@ Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\TrustedPublisher |
 
 # Windows counts memory that was given back as promised to a program, and promises
 # no more than its memory and page file together. So make the page file as large as
-# the memory. It takes no space on the host until Windows writes to it. A size that
-# somebody else chose stays.
+# the memory, or as a quarter of the space for it on C:. It takes no space on the host
+# until Windows writes to it. No program may get less than before: if that would be
+# smaller than Windows' own file, nothing changes, and it can grow as far as that one,
+# to three times the memory or an eighth of C:. A size that somebody else chose stays.
 if ($packages.selene_memory) {
     $computer = Get-CimInstance Win32_ComputerSystem
     $file = Get-CimInstance Win32_PageFileSetting | Select-Object -First 1
     $key = 'HKLM:\SOFTWARE\Selene'
     $ours = (Get-ItemProperty $key -ErrorAction SilentlyContinue).PageFileMB
-    $free = (Get-PSDrive $env:SystemDrive[0]).Free / 1MB
-    $size = [uint32][math]::Min([math]::Ceiling($computer.TotalPhysicalMemory / 1MB), $free / 4)
-    if ($computer.AutomaticManagedPagefile -or ($file -and $ours -and $file.InitialSize -eq $ours -and $size -gt $ours)) {
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$env:SystemDrive'"
+    $now = (Get-CimInstance Win32_PageFileUsage | Measure-Object AllocatedBaseSize -Sum).Sum
+    $wanted = if ($Memory) { $Memory * 1024 } else { [math]::Ceiling($computer.TotalPhysicalMemory / 1MB) }
+    $size = [uint32][math]::Min($wanted, ($disk.FreeSpace / 1MB + $now) / 4)
+    $most = [uint32][math]::Max(2 * $size, [math]::Min([math]::Max(3 * $wanted, 4096), $disk.Size / 1MB / 8))
+    if (($computer.AutomaticManagedPagefile -and $size -ge [math]::Min($now, $wanted)) -or
+        ($file -and $ours -and $file.InitialSize -eq $ours -and $size -gt $ours)) {
         Set-CimInstance -InputObject $computer -Property @{ AutomaticManagedPagefile = $false }
         $file = Get-CimInstance Win32_PageFileSetting | Select-Object -First 1
         if (-not $file) { $file = New-CimInstance Win32_PageFileSetting -Property @{ Name = "$env:SystemDrive\pagefile.sys" } }
-        Set-CimInstance -InputObject $file -Property @{ InitialSize = $size; MaximumSize = 2 * $size }
+        Set-CimInstance -InputObject $file -Property @{ InitialSize = $size; MaximumSize = $most }
         if (-not (Test-Path $key)) { New-Item $key | Out-Null }
         Set-ItemProperty $key PageFileMB $size
         $restart = $true
