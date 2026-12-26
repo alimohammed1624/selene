@@ -42,6 +42,7 @@ BUTTONS = {0x130: 12, 0x131: 13, 0x133: 14, 0x134: 15, 0x136: 8, 0x137: 9, 0x13A
            0x220: 0, 0x221: 1, 0x222: 2, 0x223: 3}
 BY_POSITION = {0x054C, 0x057E}              # Sony and Nintendo: 0x133 is the top button, not the left one
 EV_KEY, EV_ABS, EV_FF = 1, 3, 21
+INTERVAL = 0.004                            # Windows takes one report in this time, as CONFIGURATION_DESCRIPTOR says
 
 
 def ioctl_read(number, size):
@@ -238,6 +239,14 @@ def meeting_point(path):
 def hold(path, serial="1"):
     """Be the virtual controller until the VM stops. One program at a time moves it."""
     place, player = meeting_point(path), None
+    waiting, due = [], 0
+
+    def pass_on(report):
+        # A gamepad can report faster than Windows asks. QEMU would queue all of it, so that Windows
+        # lags behind. Only the newest position counts, but every change of a button does.
+        if waiting and waiting[-1][2:4] == report[2:4]:
+            waiting.pop()
+        waiting.append(report)
 
     def rumble(strong, weak):
         try:
@@ -254,7 +263,11 @@ def hold(path, serial="1"):
     door.bind(place)
     door.listen()
     while True:
-        ready, _, _ = select.select([controller.sock, door, *([player] if player else [])], [], [])
+        if waiting and time.monotonic() >= due:
+            controller.update(waiting.pop(0))
+            due = time.monotonic() + INTERVAL
+        ready, _, _ = select.select([controller.sock, door, *([player] if player else [])], [], [],
+                                    max(due - time.monotonic(), 0) if waiting else None)
         if controller.sock in ready:
             controller.handle()
         if player in ready:
@@ -263,12 +276,12 @@ def hold(path, serial="1"):
             except OSError:
                 report = b""
             if len(report) == len(REST):
-                controller.update(report)
+                pass_on(report)
             elif not report:                        # the program ended: let go of all buttons, but stay plugged in
                 player.close()
                 player = None
                 if controller.plugged:
-                    controller.update(REST)
+                    pass_on(REST)
         if door in ready:
             if player:
                 player.close()
