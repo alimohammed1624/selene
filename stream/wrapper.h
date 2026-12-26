@@ -1,0 +1,14 @@
+#include <freerdp/freerdp.h>
+#include <freerdp/client.h>
+#include <freerdp/client/channels.h>
+#include <freerdp/client/cmdline.h>
+#include <freerdp/channels/channels.h>
+#include <freerdp/codec/color.h>
+#include <freerdp/error.h>
+#include <freerdp/event.h>
+#include <freerdp/gdi/gdi.h>
+#include <freerdp/graphics.h>
+#include <freerdp/input.h>
+#include <winpr/collections.h>
+#include <winpr/input.h>
+#include <winpr/synch.h>

@@ -19,7 +19,7 @@ pub struct Vm {
     pub stage: Option<String>,
     /// off, starting, running, stopping or paused.
     pub power: String,
-    /// windows, desktop or play: what shows the Windows session now.
+    /// windows, desktop, play or stream: what shows the Windows session now.
     pub session: Option<String>,
     pub memory: u32,
     pub cpus: u32,

@@ -108,10 +108,9 @@ see [below](#setup-and-a-commercial-game-2026-12-25).
 
 1. **RDP first. Done.** Built into Windows Pro, so it needs configuration only. It
    works without Selene; GPU rendering inside a session needs the WDDM driver.
-2. **Sunshine second, optional.** It captures the VM today, but encodes on the
-   CPU. *Unproven: hardware video encoding inside the guest.* Compare
-   software encoding in the guest with capturing and encoding on the host.
-   Sunshine is a separate GPL-3.0 program: install it, do not merge its code.
+2. **Moonlight second, optional. Done for the same computer.** A server of our own
+   encodes on the host's GPU. See [below](#moonlight-2026-12-26). Sunshine in the VM
+   would encode on the CPU, and beside a hidden desktop on the host it was slower.
 
 Constraints: Windows images cannot be redistributed, so users bring their own.
 Until the drivers are signed through Microsoft, setup must turn on test signing
@@ -498,7 +497,8 @@ with Remote Desktop. `setup/README.md` describes it. What we learned:
   Selene has no Direct3D driver, so the compositor crashed again and again. The
   policy `bEnumerateHWBeforeSW=0` keeps the session on the CPU.
 - **Remote Desktop was the fastest way to see games.** The setup guide has the
-  measurements. It sends mouse positions, not movement, so `play --window` exists.
+  measurements. FreeRDP's window sends mouse positions, so `play --window` exists. Remote
+  Desktop itself can send movement, see [below](#moonlight-2026-12-26).
 - **Sunshine** already captures this VM and encodes on the CPU at 30 frames per
   second. A display output is not what it lacks. It needs a video encoder.
 - **The PC and the user must not have the same name.** Windows then does not make
@@ -649,6 +649,47 @@ The first two columns are medians of three. For the last one, Linux' file cache 
 The idea of holding reported pages comes from the description of a
 [proposal for virtio-win](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1657).
 No code was taken from it.
+
+## Moonlight, 2026-12-26
+
+`selene stream` shows the VM in the stock Moonlight app. [stream/README.md](../stream/README.md)
+explains the parts. Two designs were built and measured in the same Windows:
+
+| | What it is | Outcome |
+|---|---|---|
+| Chosen | A server of ours: FreeRDP as a library, GStreamer on the host's GPU, QEMU's D-Bus for sound | 55 fps, 70 ms from key to picture |
+| Rejected | Stock Sunshine beside a hidden KWin desktop that shows only the VM | 51 fps, 92 ms, and a second desktop to run |
+
+The finished server against `play`, at 1920x1080 on a hidden screen with 240 Hz. Medians of three
+runs of 15 s, taken in turn, at a power limit of about 50 W:
+
+| | `selene stream` | `selene play` |
+|---|---|---|
+| Third-person shooter demo, Direct3D 12 | 58.4 fps, 58 ms from key to picture | 62.3 fps, 44 ms |
+| AFTERFALL, Direct3D 11 | 57.7 fps, 66 ms | 58.7 fps, 51 ms |
+| Windows desktop | 59.7 fps, 38 ms | 65.2 fps, 18 ms |
+
+`stream` never shows more than the 60 pictures a second that Moonlight asked for.
+
+- **The same session as `play`.** The stream follows the rules for the two Windows sessions, and
+  holds the same lock. Python decides, and the server only works.
+- **Local only.** The server binds 127.0.0.1, doesn't announce itself, and accepts a PIN only
+  while `selene stream` pairs its own Moonlight. Other users of the PC could see that PIN in
+  the list of processes for a moment. So each PIN works once, and a client that isn't the user's
+  Moonlight is removed. Before other devices may connect, somebody has to review the
+  library's handling of what strangers send, encryption, and how a device is approved.
+- **Sound needs a choice when Windows starts.** QEMU can't change where a sound card plays. `stream`
+  starts the VM so that QEMU hands the sound to a listener. `play` and single windows then run
+  `selene-stream --speakers` to hear it. If Windows was started in the usual way, QEMU plays
+  the sound itself, and the stream is silent.
+- **QEMU's sound connection can freeze the VM.** QEMU's main thread waits, without a limit, for our
+  side of a new listener. `stream/src/guard.rs` limits that from a second process. Stopped (SIGSTOP) at the worst
+  moment, our program held QEMU up for 2 s. Without the guard, QEMU stood still until the program was killed.
+- **SSH into Windows can go silent.** With a connection open for longer, sshd 10.4 (preview) sometimes
+  slept through every new one, in `w32_select` of its main process, for 17 minutes in one case. It
+  woke up the moment the old connection was closed. So nothing keeps one open now.
+- **Remote Desktop can send mouse movement.** Windows gave it to programs as raw input with the flag
+  `MOUSE_VIRTUAL_DESKTOP` set as well. Godot accepts only movement without other flags.
 
 ## Building Windows drivers with lld: lessons
 

@@ -74,6 +74,7 @@ drivers.
 | `windows` | Shows the programs that are open in Windows again |
 | `connect` | Opens the desktop with Remote Desktop, sound and clipboard |
 | `play` | The same at the size set by `--resolution`, and with your gamepad |
+| `stream` | The same in the [Moonlight](#play-in-moonlight) app. `stream PROGRAM` opens a program or game in it |
 | `play --window` | Restarts Windows with its own screen in a window that captures the mouse |
 | `install-steam` | Downloads Steam from Valve and installs it. You sign in yourself |
 | `game PATH` | Adds DXVK and vkd3d-proton to a game's folder in Windows, so that DirectX uses your GPU. `--undo` removes them |
@@ -135,20 +136,60 @@ setup/selene game 'C:\Program Files (x86)\Steam\steamapps\common\GAME'
 These are medians on a Radeon 8060S with vkcube, which is much lighter than a
 game. CPU cores are for the whole VM.
 
-**Use `play --window` when the mouse turns the view**, as in first-person games.
-Remote Desktop sends positions instead of movement, which such games can't use.
-The window captures the mouse, and Ctrl+Alt+G lets it go.
+**Use `stream` or `play --window` when the mouse turns the view**, as in first-person
+games. `play` sends mouse positions instead of movement, which such games can't use.
+The window of `play --window` captures the mouse, and Ctrl+Alt+G lets it go.
 
 **Gamepads need no setup.** Linux doesn't let programs pass the USB device on
 without administrator rights, but it does let them read the gamepad. So `play`
 gives the VM a virtual Xbox 360 controller, which Windows knows, and copies your
-gamepad's events to it. While you play, only the VM receives them.
+gamepad's events to it. While you play, only the VM receives them. The virtual
+controller stays plugged in until Windows shuts down, even when you close `play`
+or unplug yours: Windows' own driver can freeze Windows when one is unplugged
+while it vibrates.
+
+### Play in Moonlight
+
+```sh
+setup/selene stream           # or "Play in Moonlight" in the Selene window
+```
+
+This opens Windows in the [Moonlight](https://moonlight-stream.org) app that you have
+installed, as a package or as a Flatpak. It starts Windows if it is off and pairs
+Moonlight by itself, so you never type a PIN. Close Moonlight, for example with
+Ctrl+Alt+Shift+Q, and the stream ends. Windows keeps running.
+
+- **Install Moonlight first**: the package `moonlight-qt`, or `com.moonlight_stream.Moonlight`
+  from Flathub. You also need FreeRDP 3.15, GStreamer 1.24 with its "bad" plugins, and a
+  GPU that encodes H.264 or H.265. `stream` names the package if something is missing.
+- **The mouse, keyboard and up to four gamepads work**, with vibration. Games that turn the
+  view with the mouse get its movement.
+- **Picture size, frame rate and quality** are what you set in Moonlight. If you never
+  set them, `stream` asks for the size from `--resolution` and 60 frames a second. Options
+  for Moonlight can follow `--`, like `selene stream -- --fps 120 --display-mode windowed`.
+- **`play` shows a picture sooner**, because Moonlight's has to be encoded first: in a DirectX 12 game at
+  1920x1080 it came 58 ms after a key press, and 44 ms in `play`. Both showed about 60 frames
+  a second. Sound came after 54 ms.
+
+**Only this computer can connect.** The part that talks to Moonlight listens on 127.0.0.1
+and isn't announced in your network. There is no option for other devices yet: that
+needs a security review first.
+
+**What changes in Moonlight:** the first `stream` adds one computer named "Windows (Selene)",
+which only answers while `stream` runs. Your other computers and your settings stay as they
+are. If Moonlight has never been used, it also makes its own key then, as it always does.
+To undo it, delete that computer in Moonlight.
+
+`stream` downloads one more program (10 MB) from
+[our releases](https://github.com/alimohammed1624/selene/releases) and accepts only the
+file whose checksum is in [`stream-release.json`](stream-release.json). `stream/build.sh`
+[builds it yourself](../stream/README.md).
 
 **Other connections we tried** with an earlier driver build, at 1080p: SPICE with
 remote-viewer showed 30 frames per second with visible tearing.
 [Sunshine](https://github.com/LizardByte/Sunshine) can already capture this VM
-and encode on the CPU, also at 30 frames per second, using 3.4 cores. It would
-need a hardware encoder to beat `play`, so setup doesn't install it.
+and encode on the CPU, also at 30 frames per second, using 3.4 cores. `stream`
+encodes on your GPU instead, outside the VM, so setup doesn't install Sunshine.
 
 ## Drivers
 
@@ -244,12 +285,15 @@ VM takes now.
   ISO. NVIDIA, Intel, other languages and other Linux distributions are untested.
 - **The Windows desktop is drawn by the CPU.** Only Vulkan programs, and DirectX
   games prepared with `selene game`, use your GPU.
-- **Remote Desktop sends mouse positions, not movement.** Use `play --window` for
+- **`play` sends mouse positions, not movement.** Use `stream` or `play --window` for
   games that turn the view with the mouse.
+- **`stream`** was tested with Moonlight 6.2.0 on an AMD GPU. Intel and NVIDIA GPUs are
+  untested. If another command started Windows, its sound comes straight from
+  your speakers instead of through Moonlight.
 - **Gamepads** were tested with a simulated one. Buttons, sticks and triggers
   arrive in Windows as an Xbox 360 controller. Vibration is written but untested,
-  and so are PlayStation, Nintendo and Bluetooth controllers. One gamepad works
-  at a time.
+  and so are PlayStation, Nintendo and Bluetooth controllers. In `play`, one
+  gamepad works at a time.
 - **Few games have been tested.** The Black Myth: Wukong benchmark runs, at
   [89% of its speed on Linux](../README.md#speed). In a `play` session its counter
   showed 71 frames a second, and about 53 different ones reached the screen.

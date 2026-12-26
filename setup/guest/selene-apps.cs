@@ -47,6 +47,7 @@ static class SeleneApps
                 thread.IsBackground = true;
                 thread.Start();
             }
+            else SeleneMouse.Listen();
             string name = "selene-apps-" + (single ? "windows" : "desktop");
             while (true)
             {
