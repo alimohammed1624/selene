@@ -40,6 +40,7 @@ TEXTS = {1: "Selene", 2: "Controller", 3: "1"}      # the last is the serial num
 # Event codes: the button bits of the Xbox report, low byte first
 BUTTONS = {0x130: 12, 0x131: 13, 0x133: 14, 0x134: 15, 0x136: 8, 0x137: 9, 0x13A: 5, 0x13B: 4, 0x13C: 10, 0x13D: 6, 0x13E: 7,
            0x220: 0, 0x221: 1, 0x222: 2, 0x223: 3}
+TRIGGER_KEYS = {0x138: 0, 0x139: 1}         # of gamepads whose triggers are only on or off, like Nintendo's ZL and ZR
 BY_POSITION = {0x054C, 0x057E}              # Sony and Nintendo: 0x133 is the top button, not the left one
 EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 21
 SYN_DROPPED = 3
@@ -82,6 +83,7 @@ class Pad:
         pedals = axes >> 9 & 3 == 3
         self.sticks = {0: 0, 1: 1, **({2: 2, 5: 3} if pedals else {3: 2, 4: 3})}
         self.triggers = {10: 0, 9: 1} if pedals else {2: 0, 5: 1}
+        self.trigger_keys = {} if any(axes >> axis & 1 for axis in self.triggers) else TRIGGER_KEYS
         self.axes = [axis for axis in (*self.sticks, *self.triggers, 16, 17) if axes >> axis & 1]
         self.range = {}
         self.look()
@@ -96,7 +98,7 @@ class Pad:
         self.pressed, self.stick, self.trigger = 0, [0] * 4, [0] * 2
         keys = bytearray(96)
         fcntl.ioctl(self.file, ioctl_read(0x18, len(keys)), keys)
-        for code in self.buttons:
+        for code in (*self.buttons, *self.trigger_keys):
             if keys[code >> 3] >> (code & 7) & 1:
                 self.press(code, 1)
         for axis in self.axes:
@@ -108,6 +110,8 @@ class Pad:
         if code in self.buttons:
             bit = 1 << self.buttons[code]
             self.pressed = self.pressed | bit if value else self.pressed & ~bit
+        elif code in self.trigger_keys:
+            self.trigger[self.trigger_keys[code]] = 255 if value else 0
 
     def move(self, axis, value):
         if axis in (16, 17):
