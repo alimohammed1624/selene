@@ -62,6 +62,14 @@ pub trait Ear: Send + Sync + 'static {
 struct Listener<E> {
     ear: E,
     fits: bool,
+    /// Left and right, 255 is full. QEMU leaves it to us to apply it.
+    volume: [u8; 2],
+}
+
+/// The same sound at another volume.
+fn scaled(sound: &[u8], volume: [u8; 2]) -> Vec<u8> {
+    let scale = |(value, volume): (&[u8; 2], u8)| (i32::from(i16::from_le_bytes(*value)) * i32::from(volume) / 255) as i16;
+    sound.as_chunks().0.iter().zip(volume.into_iter().cycle()).flat_map(|pair| scale(pair).to_le_bytes()).collect()
 }
 
 #[zbus::interface(name = "org.qemu.Display1.AudioOutListener")]
@@ -75,10 +83,16 @@ impl<E: Ear> Listener<E> {
     }
     fn fini(&mut self, _id: u64) {}
     fn set_enabled(&mut self, _id: u64, _enabled: bool) {}
-    fn set_volume(&mut self, _id: u64, _mute: bool, _volume: Vec<u8>) {}
+    fn set_volume(&mut self, _id: u64, mute: bool, volume: Vec<u8>) {
+        self.volume = [0, 1].map(|side| if mute { 0 } else { volume.get(side).copied().unwrap_or(255) });
+    }
     fn write(&mut self, _id: u64, data: &[u8]) {
-        if self.fits {
-            self.ear.hear(data);
+        if !self.fits {
+            return;
+        }
+        match self.volume {
+            [255, 255] => self.ear.hear(data),
+            volume => self.ear.hear(&scaled(data, volume)),
         }
     }
     #[zbus(property)]
@@ -114,7 +128,7 @@ impl Sound {
         let watched = guard.hold(&ours)?;
         let socket = ours.try_clone()?;
         let ready = std::thread::spawn(move || {
-            let listener = Listener { ear, fits: false };
+            let listener = Listener { ear, fits: false, volume: [255; 2] };
             zbus::blocking::connection::Builder::async_io_unix_stream(ours).p2p().serve_at("/org/qemu/Display1/AudioOutListener", listener)?.build()
         });
         let asked = display.call_method(
@@ -141,5 +155,32 @@ impl Sound {
         let mut state = libc::pollfd { fd: self.socket.as_raw_fd(), events: libc::POLLRDHUP, revents: 0 };
         // SAFETY: one valid entry.
         unsafe { libc::poll(&mut state, 1, 0) == 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_and_mute_change_the_sound() {
+        struct Heard(std::sync::mpsc::Sender<Vec<i16>>);
+        impl Ear for Heard {
+            fn hear(&mut self, sound: &[u8]) {
+                self.0.send(sound.as_chunks().0.iter().map(|value| i16::from_le_bytes(*value)).collect()).unwrap();
+            }
+        }
+        let (ear, heard) = std::sync::mpsc::channel();
+        let mut listener = Listener { ear: Heard(ear), fits: true, volume: [255; 2] };
+        let sound: Vec<u8> = [16000i16, -16000, i16::MAX, i16::MIN].into_iter().flat_map(i16::to_le_bytes).collect();
+        let mut at = |mute, volume: &[u8]| {
+            listener.set_volume(0, mute, volume.to_vec());
+            listener.write(0, &sound);
+            heard.recv().unwrap()
+        };
+        assert_eq!(at(false, &[255, 255]), [16000, -16000, i16::MAX, i16::MIN]);
+        assert_eq!(at(false, &[89, 0]), [5584, 0, 11436, 0]);
+        assert_eq!(at(true, &[255, 255]), [0; 4]);
+        assert_eq!(at(false, &[255, 255])[0], 16000);
     }
 }

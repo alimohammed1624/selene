@@ -12,11 +12,14 @@ mod rdp;
 mod sound;
 
 use std::{
+    fs::File,
     io::{BufRead, Write},
     net::{IpAddr, Ipv4Addr},
+    os::fd::AsFd,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
     thread::JoinHandle,
@@ -26,7 +29,7 @@ use std::{
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
 use selene_moonlight::{
-    InputEvent, MoonlightActiveSession, MoonlightAppEntry, MoonlightConfig, MoonlightEvent, MoonlightPorts, MoonlightServer, VideoCodec,
+    GamepadState, InputEvent, MoonlightActiveSession, MoonlightAppEntry, MoonlightConfig, MoonlightEvent, MoonlightPorts, MoonlightServer, VideoCodec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -71,11 +74,26 @@ enum Order {
     Session { arguments: Vec<String>, mouse: Option<PathBuf> },
 }
 
+/// Where our answers go. FreeRDP writes its log to standard output, in pieces that can end in the
+/// middle of a line, and moonlight.py would lose the answer behind one.
+static ANSWERS: OnceLock<Mutex<File>> = OnceLock::new();
+
+/// Keeps standard output for our answers. What libraries write there goes to standard error from now on.
+fn keep_output() -> std::io::Result<()> {
+    let ours = std::io::stdout().as_fd().try_clone_to_owned()?;
+    // SAFETY: a plain system call. Rust makes sure at the start that both numbers are open.
+    if unsafe { libc::dup2(2, 1) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = ANSWERS.set(Mutex::new(ours.into()));
+    Ok(())
+}
+
 fn say(event: &str, mut about: Value) {
     about["event"] = event.into();
+    let Some(answers) = ANSWERS.get() else { return };
     // If nobody listens any more, standard input has closed too.
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{about}").and_then(|()| out.flush());
+    let _ = rdp::lock(answers).write_all(format!("{about}\n").as_bytes());
 }
 
 fn codec_name(codec: VideoCodec) -> &'static str {
@@ -87,6 +105,12 @@ fn codec_name(codec: VideoCodec) -> &'static str {
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    if words != ["--licenses"]
+        && let Err(error) = keep_output()
+    {
+        eprintln!("no way to answer: {error}");
+        std::process::exit(1);
+    }
     let done = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--check", gpu] => check(gpu),
         ["--speakers"] => speakers(),
@@ -170,7 +194,8 @@ struct Server {
     way: Option<Way>,
     /// The way that failed. The next try waits for another one.
     lost: bool,
-    pads: Pads,
+    /// To the thread that passes on what gamepads do. None lets go of all of them.
+    pads: Sender<Option<GamepadState>>,
     key: Arc<AtomicBool>,
     stats: Arc<Stats>,
     /// Milliseconds of sound in a packet, 0 without a stream.
@@ -204,8 +229,11 @@ fn serve() -> Result<()> {
         ..Default::default()
     })?);
     let (news, heard) = crossbeam_channel::unbounded();
+    let (pads, states) = crossbeam_channel::unbounded();
+    let controllers = Pads::new(options.python, options.gamepad, guard.clone(), moonlight.clone());
+    std::thread::Builder::new().name("gamepads".into()).spawn(move || controllers.work(&states))?;
     let mut server = Server {
-        pads: Pads::new(options.python, options.gamepad, guard.clone(), moonlight.clone()),
+        pads,
         moonlight: moonlight.clone(),
         gpu: options.gpu,
         stream: None,
@@ -346,9 +374,13 @@ impl Server {
         let (server, key, stats, news) = (self.moonlight.clone(), self.key.clone(), self.stats.clone(), self.news.clone());
         let shown = screen.clone();
         let video = std::thread::Builder::new().name("video".into()).spawn(move || {
-            if let Err(error) = encode::stream(server, &shown, &video, &key, &stats) {
-                let _ = news.send(News::VideoFailed(format!("{error:#}")));
-            }
+            let work = AssertUnwindSafe(|| encode::stream(server, &shown, &video, &key, &stats));
+            let failed = match catch_unwind(work) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(_) => "a fault in the video thread".into(), // what it was is in the log
+            };
+            let _ = news.send(News::VideoFailed(failed));
         })?;
         self.packet.store(about.audio_packet_ms, Relaxed);
         say(
@@ -404,14 +436,14 @@ impl Server {
     fn input(&mut self, event: &InputEvent) {
         let Some(stream) = &self.stream else { return };
         match event {
-            InputEvent::Gamepad(state) => self.pads.set(state),
+            InputEvent::Gamepad(state) => drop(self.pads.send(Some(*state))),
             other => stream.screen.input(other),
         }
     }
 
     fn end(&mut self) {
         self.packet.store(0, Relaxed);
-        self.pads.release();
+        let _ = self.pads.send(None);
         let Some(stream) = self.stream.take() else { return };
         stream.screen.input(&InputEvent::ResetAll);
         stream.screen.stop();

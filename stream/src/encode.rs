@@ -105,7 +105,7 @@ fn pipeline(video: &Video) -> Result<gst::Pipeline> {
     };
     let memory = if on_gpu { "(memory:VAMemory)" } else { "" };
     let line = format!(
-        "appsrc name=in is-live=true format=time max-buffers=2 caps=video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1 \
+        "appsrc name=in is-live=true format=time caps=video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1 \
          ! {convert} ! video/x-raw{memory},format=NV12,width={width},height={height},colorimetry={colors} \
          ! {encoder} name=encoder ! {parser} config-interval=-1 ! {format},stream-format=byte-stream,alignment=au \
          ! appsink name=out sync=false max-buffers=8"
@@ -120,9 +120,11 @@ fn pipeline(video: &Video) -> Result<gst::Pipeline> {
         &[("rc-mode", "cbr"), ("bitrate", &bitrate), ("bframes", "0"), ("gop-size", "-1"), ("zerolatency", "true"), ("preset", "low-latency-hq")]
     };
     for (name, value) in wishes {
-        // Not every encoder has them all.
-        if element.find_property(name).is_some() {
-            element.set_property_from_str(name, value);
+        // Not every encoder has them all, and some GPUs lack a value, such as the constant bitrate.
+        match element.find_property(name) {
+            Some(property) if gst::glib::Value::deserialize(value, property.value_type()).is_ok() => element.set_property_from_str(name, value),
+            Some(_) => tracing::warn!("{encoder} has no {name}={value} and keeps its default"),
+            None => (),
         }
     }
     Ok(pipeline)
@@ -185,6 +187,12 @@ fn feed(
             && let gst::MessageView::Error(error) = message.view()
         {
             anyhow::bail!("the encoder failed: {}", error.error());
+        }
+        // A picture that lines up behind another one only gets old. So while the encoder can't follow, wait,
+        // and then take the newest. GStreamer could wait in push_buffer, but forever if the encoder fails meanwhile.
+        if source.current_level_bytes() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
         }
         let mut buffer = pool.acquire_buffer(None)?;
         let writable = buffer.get_mut().context("a buffer in use")?;
