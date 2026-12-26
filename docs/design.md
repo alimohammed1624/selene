@@ -669,7 +669,9 @@ runs of 15 s, taken in turn, at a power limit of about 50 W:
 | AFTERFALL, Direct3D 11 | 57.7 fps, 66 ms | 58.7 fps, 51 ms |
 | Windows desktop | 59.7 fps, 38 ms | 65.2 fps, 18 ms |
 
-`stream` never shows more than the 60 pictures a second that Moonlight asked for.
+`stream` never shows more than the 60 pictures a second that Moonlight asked for. These runs used
+H.264. Moonlight takes H.265 by itself if it can, and that was as fast: in turn on a busy PC, 45 fps
+and 81 ms against 45 fps and 77 ms.
 
 - **The same session as `play`.** The stream follows the rules for the two Windows sessions, and
   holds the same lock. Python decides, and the server only works.

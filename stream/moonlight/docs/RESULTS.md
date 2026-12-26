@@ -19,6 +19,9 @@ and Moonlight couldn't repair 3, those that lost too much. With the old matrix i
 Big frames of several blocks (150 Mbit/s), new matrix, nothing lost: H.264 at 5 % (229 of 229 repaired), HEVC at
 3 % (226 of 226), H.264 with everything encrypted at 3 %.
 
+Correction: the HEVC run above was probably H.264 as well. Until a later fix, Moonlight never took HEVC from this
+library (see `sprop-parameter-sets` in PROVENANCE.md), and the test didn't check which codec was used.
+
 Sound: with the random loss above, every lost sound packet was repairable and Moonlight gave up none. That
 doesn't show a wrong repair, so another test loses one packet of every four and records the output:
 | Case | Packets given up | Repairs that fail to decrypt |

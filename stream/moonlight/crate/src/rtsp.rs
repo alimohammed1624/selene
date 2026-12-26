@@ -82,6 +82,8 @@ pub struct RtspServerConfig {
     pub control_port: u16,
     pub default_bitrate_kbps: u32,
     pub name: String,
+    /// The program can encode H.265.
+    pub hevc: bool,
 }
 
 /// The launch that waits for its setup, and how far the setup has come.
@@ -209,7 +211,7 @@ fn answer(
             format!("{ok}Public: OPTIONS, DESCRIBE, SETUP, ANNOUNCE, PLAY\r\n\r\n")
         }
         "DESCRIBE" => {
-            let sdp = description(&cfg.name, protection);
+            let sdp = description(&cfg.name, protection, cfg.hevc);
             format!("{ok}Content-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}", sdp.len())
         }
         "SETUP" => {
@@ -267,13 +269,18 @@ fn answer(
     Ok((reply, None))
 }
 
-fn description(name: &str, protection: Protection) -> String {
+/// The start of an H.265 parameter set in Base64: the start code 00 00 00 01, and 40 01, which begins
+/// a video parameter set. Moonlight takes H.265 only if the description shows such a stream.
+const HEVC_SET: &str = "AAAAAUABDAE=";
+
+fn description(name: &str, protection: Protection, hevc: bool) -> String {
     // The client encrypts everything the server supports, so a plain stream needs a short list.
     let offered = match protection {
         Protection::Plain => PROTECT_CONTROL,
         Protection::Preferred | Protection::Required => PROTECT_ALL,
     };
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let video = if hevc { format!("a=fmtp:96 sprop-parameter-sets={HEVC_SET}\r\n") } else { String::new() };
     format!(
         "v=0\r\n\
          o=- 0 0 IN IP4 0.0.0.0\r\n\
@@ -281,7 +288,8 @@ fn description(name: &str, protection: Protection) -> String {
          t=0 0\r\n\
          a=x-ss-general.featureFlags:0\r\n\
          a=x-ss-general.encryptionSupported:{offered}\r\n\
-         a=x-ss-general.encryptionRequested:{offered}\r\n"
+         a=x-ss-general.encryptionRequested:{offered}\r\n\
+         {video}"
     )
 }
 
@@ -526,6 +534,23 @@ mod tests {
             video_ping_payload: [0u8; 16],
             audio_ping_payload: [0u8; 16],
         }
+    }
+
+    #[test]
+    fn hevc_is_described_only_if_it_can_be_encoded() {
+        let set = base64_start(HEVC_SET);
+        assert_eq!(set, [0, 0, 0, 1, 0x40, 1]);
+        assert!(description("PC", Protection::Plain, true).contains(HEVC_SET));
+        assert!(!description("PC", Protection::Plain, false).contains("sprop"));
+    }
+
+    /// The first six bytes of a text in Base64.
+    fn base64_start(text: &str) -> Vec<u8> {
+        let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let value = |letter: u8| digits.iter().position(|digit| *digit == letter).unwrap() as u32;
+        let words =
+            text.as_bytes()[..8].chunks(4).map(|four| four.iter().fold(0, |sum, letter| sum << 6 | value(*letter)));
+        words.flat_map(|word| word.to_be_bytes()[1..].to_vec()).collect()
     }
 
     #[test]

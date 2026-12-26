@@ -22,6 +22,7 @@ network and in its own log. **RFC** 6716 (Opus).
 | Server's nonce ends in `H` `R` | **guess**; O: `S`, `C` and 0 give "Failed to decrypt RTSP response" |
 | The client encrypts all that the server supports, not only what it requests | O |
 | Attribute 0 and 3 of the colour setting | concluded from the pairs in K |
+| Moonlight takes H.265 only if the description has `sprop-parameter-sets` with an H.265 set | **guess**, added after the licence review. O: without it, Moonlight 6.2.0 always used H.264, also with `--video-codec HEVC`; with it, it chose H.265 by itself. The attribute is from RFC 6184, the bytes (start code, header 40 01) from RFC 7798 |
 
 ## Video (video.rs, parity.rs)
 | Fact | Source |

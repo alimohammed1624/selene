@@ -285,6 +285,7 @@ impl MoonlightServer {
                 control_port: cfg.ports.control,
                 default_bitrate_kbps: cfg.default_bitrate_kbps,
                 name: cfg.hostname.clone(),
+                hevc: cfg.codecs.contains(&VideoCodec::Hevc),
             },
             setup.clone(),
             Arc::new(move |agreed: NegotiatedRtspSession| {
