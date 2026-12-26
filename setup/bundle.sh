@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd); build=$root/build; out=; components=()
 while (($#)); do
   case $1 in
     --build) build=$(realpath "$2"); shift 2;;
-    --out) out=$2; shift 2;;
+    --out) out=$(realpath -m "$2"); shift 2;;
     --component) components+=("$(realpath "$2")"); shift 2;;
     *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2;;
   esac

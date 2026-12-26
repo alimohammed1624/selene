@@ -49,7 +49,7 @@ case $step in
     grep -qx "version = \"${tag#v}\"" client/Cargo.toml || stop "Set the version in client/Cargo.toml and its Cargo.lock to ${tag#v}, and commit them."
     STALL_ONCE=0 scripts/build-kmd.sh; scripts/build-memory.sh
     for file in build/kmd/selene.inf build/memory/selene_memory.inf; do
-      grep -qE "^DriverVer *=.*,${tag#v}\.0\s*$" "$file" || stop "$file has another DriverVer. Set it to $(date +%m/%d/%Y),${tag#v}.0 in src, and commit it."; done
+      grep -qE "^DriverVer *=.*,${tag#v}\.0\s*$" "$file" || stop "$file has another DriverVer. Write $(date +%m/%d/%Y),${tag#v}.0 into src/driver-version, and commit it."; done
     for part in mesa vulkan-tools d3d; do "scripts/build-$part.sh"; done
     setup/bundle.sh
     mkdir -p "$out"; rm -f "${files[@]}"
@@ -66,7 +66,7 @@ case $step in
   upload)
     ready
     case $(gh release list --limit 1000 --json tagName,isDraft --jq ".[] | select(.tagName == \"$tag\") | .isDraft") in
-      "") gh release create "$tag" --draft --title "$tag" --notes "" "${files[@]}";;
+      "") gh release create "$tag" --draft --prerelease --title "$tag" --notes "" "${files[@]}";;
       true) gh release upload "$tag" --clobber "${files[@]}";;
       *) stop "$tag is published already. Its files must never change, so take a new tag.";;
     esac
@@ -77,7 +77,7 @@ case $step in
     # The tag goes first, or GitHub would put it on the old main. main goes last, so
     # that nobody's "git pull" names a file that can't be downloaded yet.
     git push origin "HEAD:refs/tags/$tag"
-    gh release edit "$tag" --verify-tag --draft=false --latest
+    gh release edit "$tag" --verify-tag --draft=false
     git push origin HEAD:refs/heads/main
     "$0" check "$tag";;
   check)

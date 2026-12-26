@@ -549,6 +549,9 @@ they are touched.
 - **An eighth of the memory stays available**, between 1 and 2 GB. When half of that is
   used, the driver frees as much again, then twice as much, and so on. It then takes
   nothing for 10 s.
+- **A busy Windows keeps new free memory for 30 s.** A game that changes levels frees
+  gigabytes and needs them again a second later. The driver used to take them in between,
+  so each level had to fetch its memory from Linux again. An idle Windows doesn't wait.
 - **It looks often enough.** Programs were seen touching 36 GB of new memory a second.
   The driver works out when the reserve could be used up at 48 GB/s and looks again before.
   Windows' own low-memory event is too late for this, and serves as a second alarm.
@@ -573,6 +576,10 @@ they are touched.
   than the page file makes up for: programs can still commit all memory that isn't
   promised. Setup makes the page file as large as the memory. In the thin disk image
   this takes no space.
+- **A fixed page file can be smaller than Windows' own.** The first version always took a
+  quarter of the free space on `C:`, and twice that at most. With 3 GB free, that made
+  768 MB of 1.9 GB, and a program that could commit 11 GB before got only 7.9. Now
+  the size only changes if it doesn't shrink, and the limit is at least Windows' own.
 - **QEMU's own memory file never got huge pages.** It maps a `memory-backend-memfd` 4 KB
   beside a 2 MB boundary. `selene` now makes the file itself and passes it as
   `memory-backend-file` with `align=2M`. One thread touching 12 GB of memory that had

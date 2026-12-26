@@ -248,6 +248,10 @@ VM takes now.
 - **Setup gives Windows a page file as large as its memory**, and leaves it alone if
   you have set its size yourself. On your drive it takes no space until Windows uses it.
   After you raise `--memory`, run `selene update-drivers` to make it larger too.
+- **Windows gives back no more than the size of its page file**, and nothing without one.
+  A page file as large as the memory needs four times as much free space on `C:`. With less
+  space it gets a quarter of that, or stays as Windows made it. `update-drivers` then says
+  so. Run it again once there is more space.
 - **If Linux has little memory free**, for example because it caches files, it has to
   make room first. A program that took 12 GB at once then needed 8 to 18 seconds instead of
   1 to 2. Loading a large game can take a little longer.

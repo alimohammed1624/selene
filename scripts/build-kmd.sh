@@ -26,7 +26,7 @@ lld-link /nologo /driver /tsaware:no /subsystem:native,10.00 /entry:DriverEntry 
 for name in memcpy memset; do
   grep -qE "\s$name\s.*krt\.obj" "$out/selene.map" || { echo "$name does not come from krt.c, see its comments" >&2; exit 1; }
 done
-cp "$root/src/kmd/selene.inf" "$out/"
+sed "s|@DRIVER_VERSION@|$(<"$root/src/driver-version")|" "$root/src/kmd/selene.inf" > "$out/selene.inf"
 
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=$root/.toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang
 RUSTFLAGS+=" -Ctarget-feature=+crt-static -Cstrip=symbols" build -p selene-tools --target x86_64-pc-windows-gnullvm

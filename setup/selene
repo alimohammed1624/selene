@@ -281,6 +281,14 @@ class Machine:
             os.kill(pid, signal.SIGKILL)
             self.wait_stopped(10)
 
+    def sync(self):
+        """Write the VM's disks to the drive. os.sync() would also wait for what
+        every other program writes to any drive, which can take many minutes."""
+        for path in (self.path("disk.qcow2"), self.path("vars.fd"), self.config.get("games_disk")):
+            if path:
+                with open(path, "rb") as file:
+                    os.fsync(file.fileno())
+
     def wait_stopped(self, seconds):
         end = time.monotonic() + seconds
         while self.pid():
@@ -799,7 +807,7 @@ def install_windows(machine):
             machine.cut_power()
             raise Problem(f"The installation stopped making progress. {picture}. Run the same command again to start over.")
         time.sleep(1)
-    os.sync()                   # the installation did not wait for the drive
+    machine.sync()              # the installation did not wait for the drive
     machine.save(stage="windows")
     # The disc holds the password and is no longer needed.
     machine.qmp(("eject", {"device": "answers", "force": True}), ("eject", {"device": "windows", "force": True}))
@@ -826,13 +834,14 @@ def install_drivers(machine, bundle):
         result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()),
                      HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
     if result.returncode == 0:
-        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1'; exit $LASTEXITCODE", 900)
+        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}; exit $LASTEXITCODE", 900)
     if result.returncode not in (0, 3010 & 255, 3010):
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
+    machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
     say("Restarting Windows")
     machine.shut_down()
-    os.sync()
+    machine.sync()
     machine.boot()
     machine.wait_reachable()
     say("Checking the GPU and Remote Desktop")
@@ -840,13 +849,17 @@ def install_drivers(machine, bundle):
     if not gpu:
         raise Problem("The drivers are installed, but programs in Windows can't see your GPU. Run the same command again, or look at the device in Windows' Device Manager.")
     say(f"  Windows can use: {gpu}")
-    if gives_back(machine):
+    works, page_file = gives_back(machine)
+    if works and page_file < 0.75 * machine.config["memory"]:
+        say(f"  Note: Windows can give back at most {page_file:.1f} of its {machine.config['memory']} GB of memory, because its page file is no larger. "
+            f"To change that, free {4 * machine.config['memory']} GB on C: or enlarge a page file that you set up yourself, then run: selene update-drivers", "note")
+    elif works:
         say("  Windows gives memory that it doesn't use back to Linux")
     elif (bundle / "memory").is_dir():
         say("  Note: Windows can't give unused memory back, because its driver or device doesn't work", "note")
     if not rdp_answers(machine):
         raise Problem("Remote Desktop doesn't answer in the VM.")
-    machine.save(stage="ready", version=manifest["version"], selene_commit=manifest["selene_commit"])
+    machine.save(stage="ready")
 
 
 def guest_gpu(machine, seconds=20):
@@ -862,9 +875,11 @@ def guest_gpu(machine, seconds=20):
 
 
 def gives_back(machine):
-    """Whether the driver that gives memory back to Linux works."""
-    answer = machine.ssh("(Get-PnpDevice -PresentOnly -FriendlyName 'Selene Memory' -ErrorAction SilentlyContinue).Status")
-    return answer.stdout.strip() == "OK"
+    """Whether the driver that gives memory back to Linux works, and the size of
+    Windows' page file in GB. The driver never holds more than that."""
+    answer = machine.ssh("(Get-PnpDevice -PresentOnly -FriendlyName 'Selene Memory' -ErrorAction SilentlyContinue).Status; "
+                         "[int](Get-CimInstance Win32_PageFileUsage | Measure-Object AllocatedBaseSize -Sum).Sum").stdout.split()
+    return answer[:1] == ["OK"], int(answer[1]) / 1024 if len(answer) == 2 else 0
 
 
 def rdp_answers(machine, attempts=30):
@@ -980,7 +995,7 @@ def status(machine, options):
     say(f"Size:       {config['memory']} GB memory, {config['cpus']} CPUs, {'x'.join(map(str, config['resolution']))} screen, {size(disk_used(machine)) if disk_used(machine) else 'no'} disk used")
     if used := memory_used(machine):
         say(f"Memory:     {size(used)} of {config['memory']} GB in use")
-    if "version" in config:
+    if "version" in config and config["stage"] == "ready":
         say(f"Drivers:    Selene {config['version']} ({config['selene_commit'][:7]})")
     if pid and machine.qmp(("query-status", {}))["status"] == "io-error":
         return say("Problem:    Windows is paused because the drive with its disk is full. Free some space, then run: selene start")

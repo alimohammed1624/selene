@@ -22,5 +22,5 @@ lld-link /nologo /driver /tsaware:no /subsystem:native,10.00 /entry:FxDriverEntr
 "$root/scripts/check-image.sh" "$out/selene_probe.sys"
 "$root/.toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$root/src/probe" \
   -o "$out/probe_test.exe" "$root/src/probe/probe_test.c" -lcfgmgr32 -static
-cp "$root/src/probe/selene_probe.inf" "$out/"
+sed "s|@DRIVER_VERSION@|$(<"$root/src/driver-version")|" "$root/src/probe/selene_probe.inf" > "$out/selene_probe.inf"
 ls -l "$out"/selene_probe.sys "$out"/probe_test.exe
