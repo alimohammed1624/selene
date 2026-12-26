@@ -34,5 +34,6 @@ those names, they are kept and come back with `-Remove`.
 |---|---|
 | 0001 | vkd3d-proton releases a lock twice once a game has more than a sixteenth of video memory in upload heaps. Windows' locks break when that happens, and the next allocation waits forever. |
 
-DXVK has the zlib licence and vkd3d-proton the LGPL 2.1. Selene does not
-redistribute either.
+DXVK has the zlib licence and vkd3d-proton the LGPL 2.1. This repository contains
+neither. The drivers in our releases include both with their licences, and
+vkd3d-proton's source is in the same release.

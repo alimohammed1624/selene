@@ -81,7 +81,7 @@ drivers.
 | `start`, `stop`, `status` | What they say. `stop --force` cuts the power |
 | `use DIR` | Makes this VM the one that all commands use without `--dir` |
 | `install`, `uninstall` | Adds `selene` to `~/.local/bin` and your application menu, or removes it. It never replaces files that aren't its own |
-| `update-drivers` | Installs the drivers from the bundle again |
+| `update-drivers` | Installs the drivers again. After `git pull`, this installs newer ones if there are any |
 | `remove` | Lists the VM's files and deletes them after asking |
 
 Without a desktop session, for example over SSH, `create`, `start` and `stop`
@@ -170,7 +170,7 @@ Ctrl+Alt+Shift+Q, and the stream ends. Windows keeps running.
   for Moonlight can follow `--`, like `selene stream -- --fps 120 --display-mode windowed`.
 - **`play` shows a picture sooner**, because Moonlight's has to be encoded first: in a DirectX 12 game at
   1920x1080 it came 58 ms after a key press, and 44 ms in `play`. Both showed about 60 frames
-  a second. Sound came after 54 ms.
+  a second. Sound came 50 ms after a key press on the desktop, and 114 ms in a heavy game.
 
 **Only this computer can connect.** The part that talks to Moonlight listens on 127.0.0.1
 and isn't announced in your network. There is no option for other devices yet: that
@@ -294,9 +294,9 @@ VM takes now.
   untested. If another command started Windows, its sound comes straight from
   your speakers instead of through Moonlight.
 - **Gamepads** were tested with a simulated one. Buttons, sticks and triggers
-  arrive in Windows as an Xbox 360 controller. Vibration is written but untested,
-  and so are PlayStation, Nintendo and Bluetooth controllers. In `play`, one
-  gamepad works at a time.
+  arrive in Windows as an Xbox 360 controller. Vibration was tested with
+  simulated gamepads in Moonlight, not with a real one. PlayStation, Nintendo and
+  Bluetooth controllers are untested. In `play`, one gamepad works at a time.
 - **Few games have been tested.** The Black Myth: Wukong benchmark runs, at
   [89% of its speed on Linux](../README.md#speed). In a `play` session its counter
   showed 71 frames a second, and about 53 different ones reached the screen.
@@ -304,3 +304,24 @@ VM takes now.
   Setup does nothing to hide either.
 - **If your drive fills up, Windows pauses.** Free some space and run
   `selene start`.
+
+## Publish a release
+
+This is for the maintainer. The drivers, the client and the program for Moonlight are
+published together under one tag. You need everything to [build](../README.md#build)
+them, and GitHub's `gh`, signed in. First give the drivers and the client the new version,
+test, and commit. `build` stops and says where if one has the old version.
+
+```sh
+setup/release.sh build v0.3.0     # builds all three and commits their checksums
+setup/release.sh upload v0.3.0    # a draft on GitHub that only you can see
+setup/release.sh publish v0.3.0   # the tag, the files, then main
+```
+
+`publish` ends with a check that you can repeat with `setup/release.sh check v0.3.0`: it
+makes a new clone from GitHub and downloads all three. If a step fails, run it again.
+
+- **Don't push `main` or the tag yourself.** The files must be public before `main` names them,
+  or `selene` finds nothing to download. Without the new tag, GitHub would put it on the old code.
+- **Never change a published file.** Older copies of this repository accept only the old one.
+  Make a release with a new number instead.

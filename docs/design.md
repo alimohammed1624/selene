@@ -19,7 +19,7 @@ Rust one replaced it with the same behaviour and passes the same tests.
 
 | Crate | Runs on | What it holds |
 |---|---|---|
-| `selene-core` (`src/core`) | anywhere | PCI capabilities, virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, checks on private data, queue counting, aperture pages |
+| `selene-core` (`src/core`) | anywhere | PCI capabilities, virtqueue, virtio-gpu wire format, Rust view of `include/selene_wddm.h`, checks on private data, queue counting, aperture pages, the rules for giving memory back |
 | `selene-kmd` (`src/kmd`) | Windows kernel | The callbacks, virtio device, requests to the host, hardware queues, blobs and thin wrappers for kernel services |
 | `selene-memory` (`src/memory`) | Windows kernel | The second driver, which gives unused memory back. It shares `transport.rs`, `os.rs`, `log.rs` and `panic.rs` with the display driver |
 | `selene-tools` (`tools`) | Windows | `adapters.exe`, `hwqueue.exe`, `misuse.exe`, `memory.exe` and `vkfill.exe` |
@@ -613,6 +613,8 @@ The first two columns are medians of three. For the last one, Linux' file cache 
 | Average, 1% low (medians) | 64.0, 49 fps | 64.0, 48 fps |
 | Loading a level (median) | 1.8 s | 1.9 s |
 | Runs with a frame over 100 ms | 1 | 0 |
+
+The frame rates were measured with a slightly earlier build of the driver.
 
 - With these rules no allocation failed and no page was wrong in any run. The least that
   Windows had available, as far as the driver logged it, was 884 MB.
