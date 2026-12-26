@@ -244,9 +244,8 @@ VM takes now.
   file cache can grow as usual.
 - **Windows is sometimes busy by itself**, for example with updates. It then takes more,
   and gives it back when it is done.
-- **Setup gives Windows a page file as large as its memory**, or a quarter of the free
-  space on drive C: if that is less. The VM then gives back less. Setup leaves the page file alone
-  if you have set its size yourself. On your drive it takes no space until Windows uses it.
+- **Setup gives Windows a page file as large as its memory**, and leaves it alone if
+  you have set its size yourself. On your drive it takes no space until Windows uses it.
   After you raise `--memory`, run `selene update-drivers` to make it larger too.
 - **If Linux has little memory free**, for example because it caches files, it has to
   make room first. A program that took 12 GB at once then needed 8 to 18 seconds instead of

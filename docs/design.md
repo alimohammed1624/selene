@@ -571,8 +571,8 @@ they are touched.
 - **Held memory counts as committed.** With 12 GB held in a 16 GB VM and Windows' own
   page file of 3 GB, `VirtualAlloc` of 12 GB failed. So the driver never holds more
   than the page file makes up for: programs can still commit all memory that isn't
-  promised. Setup makes the page file as large as the memory, or a quarter of the
-  free space if that is less. In the thin disk image this takes no space.
+  promised. Setup makes the page file as large as the memory. In the thin disk image
+  this takes no space.
 - **QEMU's own memory file never got huge pages.** It maps a `memory-backend-memfd` 4 KB
   beside a 2 MB boundary. `selene` now makes the file itself and passes it as
   `memory-backend-file` with `align=2M`. One thread touching 12 GB of memory that had
