@@ -81,7 +81,7 @@ drivers.
 | `start`, `stop`, `status` | What they say. `stop --force` cuts the power |
 | `use DIR` | Makes this VM the one that all commands use without `--dir` |
 | `install`, `uninstall` | Adds `selene` to `~/.local/bin` and your application menu, or removes it. It never replaces files that aren't its own |
-| `update-drivers` | Installs the drivers from the bundle again |
+| `update-drivers` | Installs the drivers again. After `git pull`, this installs newer ones if there are any |
 | `remove` | Lists the VM's files and deletes them after asking |
 
 Without a desktop session, for example over SSH, `create`, `start` and `stop`
@@ -169,7 +169,7 @@ Ctrl+Alt+Shift+Q, and the stream ends. Windows keeps running.
   for Moonlight can follow `--`, like `selene stream -- --fps 120 --display-mode windowed`.
 - **`play` shows a picture sooner**, because Moonlight's has to be encoded first: in a DirectX 12 game at
   1920x1080 it came 58 ms after a key press, and 44 ms in `play`. Both showed about 60 frames
-  a second. Sound came after 54 ms.
+  a second. Sound came 50 ms after a key press on the desktop, and 114 ms in a heavy game.
 
 **Only this computer can connect.** The part that talks to Moonlight listens on 127.0.0.1
 and isn't announced in your network. There is no option for other devices yet: that
@@ -244,8 +244,9 @@ VM takes now.
   file cache can grow as usual.
 - **Windows is sometimes busy by itself**, for example with updates. It then takes more,
   and gives it back when it is done.
-- **Setup gives Windows a page file as large as its memory**, and leaves it alone if
-  you have set its size yourself. On your drive it takes no space until Windows uses it.
+- **Setup gives Windows a page file as large as its memory**, or a quarter of the free
+  space on drive C: if that is less. The VM then gives back less. Setup leaves the page file alone
+  if you have set its size yourself. On your drive it takes no space until Windows uses it.
   After you raise `--memory`, run `selene update-drivers` to make it larger too.
 - **If Linux has little memory free**, for example because it caches files, it has to
   make room first. A program that took 12 GB at once then needed 8 to 18 seconds instead of
@@ -291,9 +292,9 @@ VM takes now.
   untested. If another command started Windows, its sound comes straight from
   your speakers instead of through Moonlight.
 - **Gamepads** were tested with a simulated one. Buttons, sticks and triggers
-  arrive in Windows as an Xbox 360 controller. Vibration is written but untested,
-  and so are PlayStation, Nintendo and Bluetooth controllers. In `play`, one
-  gamepad works at a time.
+  arrive in Windows as an Xbox 360 controller. Vibration was tested with
+  simulated gamepads in Moonlight, not with a real one. PlayStation, Nintendo and
+  Bluetooth controllers are untested. In `play`, one gamepad works at a time.
 - **Few games have been tested.** The Black Myth: Wukong benchmark runs, at
   [89% of its speed on Linux](../README.md#speed). In a `play` session its counter
   showed 71 frames a second, and about 53 different ones reached the screen.
