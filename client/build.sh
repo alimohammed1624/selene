@@ -43,8 +43,9 @@ case ${1:-build} in
     if grep -qF "$HOME" "$root/build/client/selene-client"; then echo "The program contains the path of your home directory" >&2; exit 1; fi
     file=$root/build/release/selene-client-$tag-x86_64; mkdir -p "$root/build/release"
     install -m755 "$root/build/client/selene-client" "$file"
+    install -m644 LICENSES.txt "$file-licenses.txt"
     printf '{\n  "url": "https://github.com/alimohammed1624/selene/releases/download/%s/%s",\n  "size": %s,\n  "sha256": "%s"\n}\n' \
       "$tag" "${file##*/}" "$(stat -c %s "$file")" "$(sha256sum "$file" | cut -d' ' -f1)" > "$root/setup/client-release.json"
-    echo "Upload $file to the release $tag, then commit setup/client-release.json";;
+    echo "Client: $file. setup/release.sh publishes it together with the other downloads";;
   *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2;;
 esac

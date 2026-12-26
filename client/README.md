@@ -18,12 +18,11 @@ setup/selene             # opens your build
 ```
 
 `setup/selene` downloads the published client for people who didn't build it, and
-accepts only the checksum in `setup/client-release.json`. To publish a new one, set the
-version in `client/Cargo.toml`, which the About window shows, run
-`client/build.sh release v0.3.0` with the same number, commit that file and upload the
-program to the GitHub release with that name. After you change a library, run
-`client/build.sh licenses`: the About window shows the licences of all of them. The program runs on x86_64 systems with glibc 2.34, GTK 4.14 and
-libadwaita 1.5 or newer.
+accepts only the checksum in `setup/client-release.json`. A new one is
+[published together with the drivers and the program for Moonlight](../setup/README.md#publish-a-release).
+Set its version in `client/Cargo.toml`, which the About window shows. After you change a
+library, run `client/build.sh licenses`: the About window shows the licences of all of them.
+The program runs on x86_64 systems with glibc 2.39, GTK 4.14 and libadwaita 1.5 or newer.
 
 ## How it works
 

@@ -1,7 +1,7 @@
 # Where the knowledge comes from
 
 Files not opened: any source code of Sunshine, moonlight-common-c, the Moonlight apps, Wolf, Moonshine,
-mooncrater, Nova or another GameStream program; the three removed files; `dl/waydeck`; `selene-moon-review`.
+mooncrater, Nova or another GameStream program; the three files that were removed from the original crate, and the reviewers' comparison.
 
 **One thing a licence reviewer must know.** The author is an AI model (Claude). Its training may have
 included public source code, the GPL programs among it. It can't list or rule that out. Where a value
@@ -9,7 +9,7 @@ wasn't in an allowed source, the first guess therefore came from the model's gen
 values are marked **guess** below. Each was tested against the real app. A test shows that a value is
 right; it can't show where the guess came from.
 
-Sources: **W** Wolf's protocol pages (facts and diagrams). **C** COMPARISON.md. **K** the files the crate kept,
+Sources: **W** Wolf's protocol pages (facts and diagrams). **C** a comparison with other projects, which is not published. **K** the files the crate kept,
 with its test. **N** nanors `rs.c` (SHA-256 begins 7161ffe163638910). **O** observed: Moonlight 6.2.0 on the
 network and in its own log. **RFC** 6716 (Opus).
 

@@ -318,6 +318,9 @@ VM takes now.
   of them reaches the top left corner of the arrangement, maximizing goes wrong, so
   line up their top edges. After you change the arrangement, run `selene windows`.
   FreeRDP must be the X11 version (`xfreerdp3`), which also works on Wayland desktops.
+- **Click a Windows window before you use it if several overlap.** After you switch with the
+  taskbar or Alt+Tab, Windows still has the earlier program in front. Clicks and keys can go
+  to that one, even on a close button. FreeRDP doesn't tell Windows about the switch.
 - **Steam games** were tested with one, the Black Myth: Wukong benchmark. Steam's own
   questions, like which version to start, appear on the Windows desktop.
 - **Icons in Windows' notification area** don't show with single windows.
