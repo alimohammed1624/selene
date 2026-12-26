@@ -218,6 +218,7 @@ impl VideoStream {
             Ok(plan) => plan,
             Err(error) => {
                 session.needs_key_frame = true;
+                (self.shared.want_key_frame)();
                 return Err(error);
             }
         };
@@ -716,5 +717,12 @@ mod tests {
         assert_eq!(results.last(), Some(&VideoSendResult::NeedsKeyFrame));
         assert!(stream.shared.state().queue.len() <= QUEUE_FRAMES);
         assert!(asked.load(Ordering::Relaxed) >= 2);
+
+        // A frame that is too big is lost, so that one also needs a key frame after it.
+        assert!(matches!(stream.send_frame(&frame, true, 0, 0).unwrap(), VideoSendResult::Queued { .. }));
+        let before = asked.load(Ordering::Relaxed);
+        assert!(stream.send_frame(&vec![1; 2_000_000], false, 0, 0).is_err());
+        assert_eq!(asked.load(Ordering::Relaxed), before + 1);
+        assert_eq!(stream.send_frame(&frame, false, 0, 0).unwrap(), VideoSendResult::NeedsKeyFrame);
     }
 }
