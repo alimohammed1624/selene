@@ -1326,8 +1326,16 @@ def screen_options():
     """Use all screens, or draw at the size of other X11 programs on the only one.
     FreeRDP can't do both: windows on a second screen stay black without /multimon,
     and with it Windows ignores the scale."""
-    if len(re.findall(r"\d+x\d+", run(find_freerdp(single=True), "/list:monitor").stdout)) > 1:
-        return ["/multimon"]
+    listed = run(find_freerdp(single=True), "/list:monitor").stdout
+    screens = [tuple(map(int, screen)) for screen in re.findall(r"\[(\d+)\] (\d+)x(\d+)\s+\+(\d+)\+(\d+)", listed)]
+    if len(screens) > 1:
+        # Windows counts from its primary screen, the first one named here, and FreeRDP doesn't
+        # convert that. So name the screen at X11's 0,0 first, or clicks land beside the windows.
+        corner = [number for number, _, _, x, y in screens if x == y == 0]
+        if corner:
+            return ["/multimon", "/monitors:" + ",".join(str(number) for number in corner + [screen[0] for screen in screens if screen[0] not in corner])]
+        # No screen lies there. One large screen for Windows covers them all from 0,0.
+        return ["/f", f"/smart-sizing:{max(x + width for _, width, _, x, _ in screens)}x{max(y + height for _, _, height, _, y in screens)}"]
     if shutil.which("xrdb") and (found := re.search(r"^Xft\.dpi:\s*(\d+)", run("xrdb", "-query").stdout, re.MULTILINE)):
         percent = min(500, round(int(found[1]) / 96 * 100))
         if percent > 100:

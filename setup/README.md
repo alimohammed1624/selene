@@ -274,8 +274,10 @@ VM takes now.
 
 - **Single windows** were tested in KDE's window manager, KWin 6 on Wayland, running
   hidden with one and with two screens, and FreeRDP 3.33. Other desktops are untested.
-  With several screens, Windows programs ignore the scale of your desktop. FreeRDP
-  must be the X11 version (`xfreerdp3`), which also works on Wayland desktops.
+  With several screens, Windows programs ignore the scale of your desktop. If none
+  of them reaches the top left corner of the arrangement, maximizing goes wrong, so
+  line up their top edges. After you change the arrangement, run `selene windows`.
+  FreeRDP must be the X11 version (`xfreerdp3`), which also works on Wayland desktops.
 - **Steam games** were tested with one, the Black Myth: Wukong benchmark. Steam's own
   questions, like which version to start, appear on the Windows desktop.
 - **Icons in Windows' notification area** don't show with single windows.

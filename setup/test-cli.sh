@@ -48,6 +48,21 @@ says stdout '{"event": "check", "codecs": ["h264"], "missing": ["videoparsersbad
 says stdout '{"event": "check", "codecs": [], "missing": []}' 0; fails moon open Game --moonlight --json --dir "$home/one"; has '"code": "no-encoder"'
 python3 -I "$here/test-moonlight.py"
 
+# Single windows on several screens: the first screen named is 0,0 for Windows, so it must be the one at X11's 0,0.
+# Otherwise every click lands beside its window. FreeRDP lists the primary screen first, wherever it is.
+screens() {  # what FreeRDP lists, and the options that must follow
+  printf '#!/bin/sh\n[ "$1" = /version ] && echo "version 3." || printf "%s"\n' "$1" > "$home/bin/xfreerdp3"; chmod +x "$home/bin/xfreerdp3"
+  out=$(env -i PATH="$home/bin" DISPLAY=:none python3 -IB -c 'import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("selene", sys.argv[1]); module = importlib.util.module_from_spec(importlib.util.spec_from_loader("selene", loader))
+loader.exec_module(module); print(*module.screen_options())' "$home/repo/setup/selene" 2>&1) || true
+  [[ $out == "$2" ]] || { printf 'expected "%s" for these screens, not "%s":\n%b\n' "$2" "$out" "$1" >&2; exit 1; }
+}
+screens '      * [0] 1920x1080\t+0+0\n' ""
+screens '      * [0] 1920x1080\t+0+0\n        [1] 1920x1080\t+1920+0\n' "/multimon /monitors:0,1"
+screens '      * [0] 1920x1080\t+1920+0\n        [1] 1920x1080\t+0+0\n' "/multimon /monitors:1,0"
+screens '      * [0] 2560x1440\t+1920+0\n        [1] 1920x1080\t+4480+0\n        [2] 1920x1080\t+0+0\n' "/multimon /monitors:2,0,1"
+screens '      * [0] 1920x1080\t+1280+0\n        [1] 1280x720\t+0+360\n' "/f /smart-sizing:3200x1080"       # no screen in the corner
+
 # Commands at the same time don't undo each other's settings.
 for i in 1 2 3 4 5; do
   selene settings --dir "$home/two" --memory $((10 + i)) > /dev/null & one=$!
