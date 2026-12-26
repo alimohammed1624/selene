@@ -29,7 +29,7 @@ use std::{
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
 use selene_moonlight::{
-    InputEvent, MoonlightActiveSession, MoonlightAppEntry, MoonlightConfig, MoonlightEvent, MoonlightPorts, MoonlightServer, VideoCodec,
+    GamepadState, InputEvent, MoonlightActiveSession, MoonlightAppEntry, MoonlightConfig, MoonlightEvent, MoonlightPorts, MoonlightServer, VideoCodec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -194,7 +194,8 @@ struct Server {
     way: Option<Way>,
     /// The way that failed. The next try waits for another one.
     lost: bool,
-    pads: Pads,
+    /// To the thread that passes on what gamepads do. None lets go of all of them.
+    pads: Sender<Option<GamepadState>>,
     key: Arc<AtomicBool>,
     stats: Arc<Stats>,
     /// Milliseconds of sound in a packet, 0 without a stream.
@@ -228,8 +229,11 @@ fn serve() -> Result<()> {
         ..Default::default()
     })?);
     let (news, heard) = crossbeam_channel::unbounded();
+    let (pads, states) = crossbeam_channel::unbounded();
+    let controllers = Pads::new(options.python, options.gamepad, guard.clone(), moonlight.clone());
+    std::thread::Builder::new().name("gamepads".into()).spawn(move || controllers.work(&states))?;
     let mut server = Server {
-        pads: Pads::new(options.python, options.gamepad, guard.clone(), moonlight.clone()),
+        pads,
         moonlight: moonlight.clone(),
         gpu: options.gpu,
         stream: None,
@@ -432,14 +436,14 @@ impl Server {
     fn input(&mut self, event: &InputEvent) {
         let Some(stream) = &self.stream else { return };
         match event {
-            InputEvent::Gamepad(state) => self.pads.set(state),
+            InputEvent::Gamepad(state) => drop(self.pads.send(Some(*state))),
             other => stream.screen.input(other),
         }
     }
 
     fn end(&mut self) {
         self.packet.store(0, Relaxed);
-        self.pads.release();
+        let _ = self.pads.send(None);
         let Some(stream) = self.stream.take() else { return };
         stream.screen.input(&InputEvent::ResetAll);
         stream.screen.stop();

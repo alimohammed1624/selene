@@ -12,10 +12,11 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
+use crossbeam_channel::Receiver;
 use selene_moonlight::{GamepadState, HapticFeedback, MoonlightServer};
 use serde_json::json;
 
@@ -23,6 +24,8 @@ use crate::{guard::Guard, qemu::Qmp};
 
 /// As many as programs in Windows can see through XInput.
 const MOST: usize = 4;
+/// After a failure, a gamepad is left alone for this long: every try takes up to 2 seconds.
+const PAUSE: Duration = Duration::from_secs(10);
 
 pub struct Pads {
     /// Python and gamepad.py.
@@ -30,6 +33,7 @@ pub struct Pads {
     guard: Arc<Guard>,
     server: Arc<MoonlightServer>,
     pads: [Option<UnixStream>; MOST],
+    failed: [Option<Instant>; MOST],
 }
 
 /// The first one has the name of the port that every Selene VM has.
@@ -74,7 +78,18 @@ fn report(state: &GamepadState) -> [u8; 20] {
 
 impl Pads {
     pub fn new(python: PathBuf, program: PathBuf, guard: Arc<Guard>, server: Arc<MoonlightServer>) -> Self {
-        Self { holder: [python, program], guard, server, pads: [const { None }; MOST] }
+        Self { holder: [python, program], guard, server, pads: [const { None }; MOST], failed: [None; MOST] }
+    }
+
+    /// Passes on what gamepads do, and lets go of all of them at each None. Plugging one in can take
+    /// a while, so this needs a thread of its own, or mouse and keyboard would wait.
+    pub fn work(mut self, states: &Receiver<Option<GamepadState>>) {
+        for state in states {
+            match state {
+                Some(state) => self.set(&state),
+                None => self.release(),
+            }
+        }
     }
 
     fn plug(&self, index: usize) -> Result<UnixStream> {
@@ -143,7 +158,7 @@ impl Pads {
         Ok(reach(name)?)
     }
 
-    pub fn set(&mut self, state: &GamepadState) {
+    fn set(&mut self, state: &GamepadState) {
         let index = usize::from(state.index);
         let Some(pad) = self.pads.get_mut(index) else { return };
         if !state.connected {
@@ -151,9 +166,15 @@ impl Pads {
             return drop(pad.take().map(|pad| pad.shutdown(std::net::Shutdown::Both)));
         }
         if pad.is_none() {
+            if self.failed[index].is_some_and(|at| at.elapsed() < PAUSE) {
+                return;
+            }
             match self.plug(index) {
                 Ok(stream) => self.pads[index] = Some(stream),
-                Err(error) => return tracing::warn!("the gamepad can't be used: {error:#}"),
+                Err(error) => {
+                    self.failed[index] = Some(Instant::now());
+                    return tracing::warn!("the gamepad can't be used: {error:#}");
+                }
             }
         }
         if let Some(pad) = &mut self.pads[index]
@@ -164,7 +185,7 @@ impl Pads {
     }
 
     /// The stream ended.
-    pub fn release(&mut self) {
+    fn release(&mut self) {
         for pad in self.pads.iter_mut().filter_map(Option::take) {
             let _ = pad.shutdown(std::net::Shutdown::Both);
         }
