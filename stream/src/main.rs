@@ -12,11 +12,13 @@ mod rdp;
 mod sound;
 
 use std::{
+    fs::File,
     io::{BufRead, Write},
     net::{IpAddr, Ipv4Addr},
+    os::fd::AsFd,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
     thread::JoinHandle,
@@ -71,11 +73,26 @@ enum Order {
     Session { arguments: Vec<String>, mouse: Option<PathBuf> },
 }
 
+/// Where our answers go. FreeRDP writes its log to standard output, in pieces that can end in the
+/// middle of a line, and moonlight.py would lose the answer behind one.
+static ANSWERS: OnceLock<Mutex<File>> = OnceLock::new();
+
+/// Keeps standard output for our answers. What libraries write there goes to standard error from now on.
+fn keep_output() -> std::io::Result<()> {
+    let ours = std::io::stdout().as_fd().try_clone_to_owned()?;
+    // SAFETY: a plain system call. Rust makes sure at the start that both numbers are open.
+    if unsafe { libc::dup2(2, 1) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _ = ANSWERS.set(Mutex::new(ours.into()));
+    Ok(())
+}
+
 fn say(event: &str, mut about: Value) {
     about["event"] = event.into();
+    let Some(answers) = ANSWERS.get() else { return };
     // If nobody listens any more, standard input has closed too.
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{about}").and_then(|()| out.flush());
+    let _ = rdp::lock(answers).write_all(format!("{about}\n").as_bytes());
 }
 
 fn codec_name(codec: VideoCodec) -> &'static str {
@@ -87,6 +104,12 @@ fn codec_name(codec: VideoCodec) -> &'static str {
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    if words != ["--licenses"]
+        && let Err(error) = keep_output()
+    {
+        eprintln!("no way to answer: {error}");
+        std::process::exit(1);
+    }
     let done = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--check", gpu] => check(gpu),
         ["--speakers"] => speakers(),
