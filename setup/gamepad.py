@@ -2,13 +2,22 @@
 """Give the VM the gamepad that is plugged into this computer.
 
 Usage: gamepad.py SOCKET [/dev/input/eventN]
+       gamepad.py --hold SOCKET [SERIAL]
 
 Linux lets the logged-in user read a gamepad's events, but not pass the USB
 device on. So this program shows the VM a wired Xbox 360 controller, which
 Windows has a driver for, and fills it with the events of the real one. It
 speaks the usbredir protocol with QEMU's usb-redir device on a Unix socket.
+
+The controller is never unplugged while Windows runs, because that can freeze
+Windows: when the focus moves to another program, its driver xusb22.sys turns
+the vibration off while it holds a lock. If the controller has just gone, that
+fails at once, and the driver handles the failure by waiting for the same lock.
+So a second process (--hold) keeps the controller plugged in until the VM stops,
+and lets go of everything when the first one ends, however that happens. They
+talk through a socket next to SOCKET: reports go in, vibration comes out.
 """
-import fcntl, os, select, socket, struct, sys, time
+import fcntl, os, select, socket, struct, subprocess, sys, time
 from pathlib import Path
 
 # usbredir messages
@@ -18,6 +27,7 @@ START_INTERRUPT, STOP_INTERRUPT, INTERRUPT_STATUS = range(15, 18)
 CONTROL_PACKET, INTERRUPT_PACKET = 100, 103
 CAPABILITIES = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6     # device version, packet sizes, 64-bit IDs, long bulk packets
 STALL = 4
+REST = struct.pack("<BB18x", 0, 20)         # a report of a controller that nobody touches
 
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 255, 255, 255, 64, 0x045E, 0x028E, 0x0114, 1, 2, 3, 1)
 CONFIGURATION_DESCRIPTOR = bytes.fromhex(
@@ -25,8 +35,7 @@ CONFIGURATION_DESCRIPTOR = bytes.fromhex(
     "0904000002ff5d0100"                    # vendor class 255/93/1: Xbox 360 gamepad
     "10211001012481140300031302000300"      # what the endpoints carry
     "07058103200004" "07050203200008")      # interrupt in every 4 ms, interrupt out
-STRINGS = {0: b"\x04\x03\x09\x04", **{number: struct.pack("BB", 2 + 2 * len(text), 3) + text.encode("utf-16-le")
-           for number, text in ((1, "Selene"), (2, "Controller"), (3, "1"))}}
+TEXTS = {1: "Selene", 2: "Controller", 3: "1"}      # the last is the serial number
 
 # Event codes: the button bits of the Xbox report, low byte first
 BUTTONS = {0x130: 12, 0x131: 13, 0x133: 14, 0x134: 15, 0x136: 8, 0x137: 9, 0x13A: 5, 0x13B: 4, 0x13C: 10, 0x13D: 6, 0x13E: 7,
@@ -135,14 +144,19 @@ def find_pad(path):
     return None
 
 
-class Bridge:
-    def __init__(self, path):
+class Controller:
+    """The virtual controller, as QEMU's usb-redir device sees it."""
+
+    def __init__(self, path, rumble, serial="1"):
         self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(4)
         self.sock.connect(path)
-        self.pad, self.polling, self.count, self.configuration = None, False, 0, 0
+        self.rumble, self.texts = rumble, {**TEXTS, 3: serial}
+        self.report, self.plugged, self.polling, self.count, self.configuration = REST, False, False, 0, 0
         # Only this first message has a 32-bit ID.
         self.sock.sendall(struct.pack("<III64sI", HELLO, 68, 0, b"selene gamepad", CAPABILITIES))
         self.receive(struct.unpack("<III", self.receive(12))[1])
+        self.sock.settimeout(None)
 
     def send(self, kind, data=b"", number=0):
         self.sock.sendall(struct.pack("<IIQ", kind, len(data), number) + data)
@@ -156,8 +170,8 @@ class Bridge:
             data += part
         return data
 
-    def plug(self, pad):
-        self.pad, self.polling = pad, False
+    def plug(self):
+        self.plugged = True
         empty = bytes(31)
         self.send(INTERFACES, struct.pack("<I", 1) + b"\0" + empty + b"\xff" + empty + b"\x5d" + empty + b"\x01" + empty)
         kind, interval, size = bytearray(b"\xff" * 32), bytearray(32), [0] * 32
@@ -166,25 +180,27 @@ class Bridge:
         self.send(ENDPOINTS, bytes(kind) + bytes(interval) + bytes(32) + struct.pack("<32H", *size))
         self.send(CONNECT, struct.pack("<BBBBHHH", 1, 255, 255, 255, 0x045E, 0x028E, 0x0114))
 
-    def unplug(self):
-        self.pad.close()
-        self.pad = None
-        self.send(DISCONNECT)
-
-    def update(self):
+    def update(self, report):
+        self.report = report
+        if not self.plugged:
+            self.plug()
         if self.polling:
             self.count += 1
-            self.send(INTERRUPT_PACKET, struct.pack("<BBH", 0x81, 0, 20) + self.pad.report(), self.count)
+            self.send(INTERRUPT_PACKET, struct.pack("<BBH", 0x81, 0, 20) + report, self.count)
+
+    def string(self, number):
+        text = self.texts.get(number, "").encode("utf-16-le")
+        return b"\x04\x03\x09\x04" if not number else struct.pack("BB", 2 + len(text), 3) + text if text else None
 
     def control(self, number, data):
         endpoint, request, kind, _, value, index, length = struct.unpack_from("<BBBBHHH", data)
         answer = None
         if (kind, request) == (0x80, 6):
-            answer = {1: DEVICE, 2: CONFIGURATION_DESCRIPTOR, 3: STRINGS.get(value & 255)}.get(value >> 8)
+            answer = {1: DEVICE, 2: CONFIGURATION_DESCRIPTOR, 3: self.string(value & 255)}.get(value >> 8)
         elif (kind, request) == (0x80, 0):
             answer = b"\0\0"
         elif (kind, request) == (0xC1, 1):          # the state, for programs that ask instead of waiting
-            answer = self.pad.report() if self.pad else None
+            answer = self.report
         elif not kind & 0x80:
             answer = b""
         body = (answer or b"")[:length]
@@ -201,44 +217,117 @@ class Bridge:
         elif kind in (SET_ALT, GET_ALT):
             self.send(ALT, bytes((0, data[0], 0)), number)
         elif kind in (START_INTERRUPT, STOP_INTERRUPT):
-            self.polling = kind == START_INTERRUPT and self.pad is not None
+            self.polling = kind == START_INTERRUPT
             self.send(INTERRUPT_STATUS, bytes((0, data[0])), number)
-            self.update()
+            self.update(self.report)
         elif kind == RESET:
             self.polling = False
         elif kind == CONTROL_PACKET:
             self.control(number, data)
         elif kind == INTERRUPT_PACKET:
             report = data[4:]
-            if self.pad and len(report) >= 8 and report[:2] == b"\0\x08":
-                self.pad.rumble(report[3], report[4])
+            if len(report) >= 8 and report[:2] == b"\0\x08":
+                self.rumble(report[3], report[4])
             self.send(INTERRUPT_PACKET, data[:1] + b"\0" + data[2:4], number)
 
 
-def main():
-    bridge, wanted, look = Bridge(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None, 0
+def meeting_point(path):
+    return os.path.splitext(path)[0] + ".hold"
+
+
+def hold(path, serial="1"):
+    """Be the virtual controller until the VM stops. One program at a time moves it."""
+    place, player = meeting_point(path), None
+
+    def rumble(strong, weak):
+        try:
+            if player:
+                player.send(bytes((strong, weak)))
+        except OSError:
+            pass                                    # it has just ended, which the loop notices
+
+    # QEMU serves one connection at a time. If another process holds the controller, this one stops here.
+    controller = Controller(path, rumble, serial)
+    if os.path.lexists(place):
+        os.unlink(place)
+    door = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    door.bind(place)
+    door.listen()
     while True:
-        if not bridge.pad and time.monotonic() >= look:
+        ready, _, _ = select.select([controller.sock, door, *([player] if player else [])], [], [])
+        if controller.sock in ready:
+            controller.handle()
+        if player in ready:
+            try:
+                report = player.recv(64)
+            except OSError:
+                report = b""
+            if len(report) == len(REST):
+                controller.update(report)
+            elif not report:                        # the program ended: let go of all buttons, but stay plugged in
+                player.close()
+                player = None
+                if controller.plugged:
+                    controller.update(REST)
+        if door in ready:
+            if player:
+                player.close()
+            player = door.accept()[0]
+            player.setblocking(False)
+
+
+def reach(path, serial="1"):
+    """Connect to the process that is the virtual controller. Start it if there is none."""
+    for attempt in range(100):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            sock.connect(meeting_point(path))
+            return sock
+        except OSError:
+            sock.close()
+        if attempt == 0:
+            # In a session of its own, so that closing the terminal doesn't unplug the controller.
+            subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--hold", path, serial], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.05)
+    raise ConnectionError
+
+
+def main():
+    sock, wanted, look, pad = reach(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None, 0, None
+    while True:
+        if not pad and time.monotonic() >= look:
             look = time.monotonic() + 2
             if pad := find_pad(wanted):
                 print(f"Gamepad: {pad.name}", flush=True)
-                bridge.plug(pad)
-        ready, _, _ = select.select([bridge.sock, *([bridge.pad.file] if bridge.pad else [])], [], [], 2)
-        if bridge.sock in ready:
-            bridge.handle()
+                sock.send(pad.report())
+        ready, _, _ = select.select([sock, *([pad.file] if pad else [])], [], [], 2)
+        if sock in ready:
+            motors = sock.recv(64)
+            if not motors:
+                raise EOFError
+            if pad:
+                pad.rumble(*motors)
         elif ready:
             try:
-                if bridge.pad.read():
-                    bridge.update()
+                if pad.read():
+                    sock.send(pad.report())
+            except ConnectionError:
+                raise
             except OSError:
                 print("The gamepad was unplugged", flush=True)
-                bridge.unplug()
+                pad.close()
+                pad = None
+                sock.send(REST)                     # Windows keeps its controller
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
+    if len(sys.argv) not in (2, 3) and sys.argv[1:2] != ["--hold"]:
         sys.exit(__doc__)
     try:
-        main()
-    except (EOFError, ConnectionError, KeyboardInterrupt):
+        if sys.argv[1] == "--hold":
+            hold(*sys.argv[2:])
+        else:
+            main()
+    except (EOFError, ConnectionError, TimeoutError, KeyboardInterrupt):
         pass                                        # the VM stopped, or the user did

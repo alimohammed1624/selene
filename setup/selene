@@ -1633,7 +1633,7 @@ def remove(machine, options):
         raise Problem("Windows is running. Stop it first with: selene stop")
     machine.lock()
     names = ["disk.qcow2", "vars.fd", "answers.iso", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
-             "qmp.sock", "gamepad.sock", "screen.png", "session", "session.log", "apps.json", "added.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
+             "qmp.sock", "gamepad.sock", "gamepad.hold", "screen.png", "session", "session.log", "apps.json", "added.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
     icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]
     if (games := machine.config.get("games_disk")) and os.path.lexists(games):

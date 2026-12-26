@@ -142,7 +142,10 @@ The window captures the mouse, and Ctrl+Alt+G lets it go.
 **Gamepads need no setup.** Linux doesn't let programs pass the USB device on
 without administrator rights, but it does let them read the gamepad. So `play`
 gives the VM a virtual Xbox 360 controller, which Windows knows, and copies your
-gamepad's events to it. While you play, only the VM receives them.
+gamepad's events to it. While you play, only the VM receives them. The virtual
+controller stays plugged in until Windows shuts down, even when you close `play`
+or unplug yours: Windows' own driver can freeze Windows when one is unplugged
+while it vibrates.
 
 **Other connections we tried** with an earlier driver build, at 1080p: SPICE with
 remote-viewer showed 30 frames per second with visible tearing.
