@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Which drivers Windows loads in a VM made by setup/selene: what Microsoft signed, and what this VM's own
+     certificate signed. The kernel part of Windows' example DefaultWindows_Enforced.xml, without the roots for
+     Insider builds and for Microsoft's tests. README.md says how policy.bin is made from this file.
+     The two long numbers stand for the certificates of a VM: setup/signing.py replaces them in policy.bin. -->
+<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy" PolicyType="Base Policy">
+  <VersionEx>1.0.0.0</VersionEx>
+  <PlatformID>{2E07F7E4-194C-4D20-B7C9-6F44A6C5A234}</PlatformID>
+  <Rules>
+    <Rule><Option>Enabled:Advanced Boot Options Menu</Option></Rule>
+    <Rule><Option>Enabled:Inherit Default Policy</Option></Rule>
+    <Rule><Option>Enabled:Update Policy No Reboot</Option></Rule>
+    <Rule><Option>Enabled:Boot Audit On Failure</Option></Rule>
+  </Rules>
+  <EKUs>
+    <EKU ID="ID_EKU_WINDOWS" Value="010A2B0601040182370A0306" FriendlyName="Windows" />
+    <EKU ID="ID_EKU_ELAM" Value="010A2B0601040182373D0401" FriendlyName="Early launch antimalware" />
+    <EKU ID="ID_EKU_HAL_EXT" Value="010A2B0601040182373D0501" FriendlyName="HAL extension" />
+    <EKU ID="ID_EKU_WHQL" Value="010A2B0601040182370A0305" FriendlyName="Drivers signed by Microsoft, certified or attested" />
+  </EKUs>
+  <FileRules />
+  <Signers>
+    <Signer ID="ID_SIGNER_WINDOWS" Name="Microsoft Root 2010, Windows">
+      <CertRoot Type="Wellknown" Value="06" />
+      <CertEKU ID="ID_EKU_WINDOWS" />
+    </Signer>
+    <Signer ID="ID_SIGNER_ELAM" Name="Microsoft Root 2010, early launch antimalware">
+      <CertRoot Type="Wellknown" Value="06" />
+      <CertEKU ID="ID_EKU_ELAM" />
+    </Signer>
+    <Signer ID="ID_SIGNER_HAL" Name="Microsoft Root 2010, HAL extension">
+      <CertRoot Type="Wellknown" Value="06" />
+      <CertEKU ID="ID_EKU_HAL_EXT" />
+    </Signer>
+    <Signer ID="ID_SIGNER_WHQL" Name="Microsoft Root 2010, drivers">
+      <CertRoot Type="Wellknown" Value="06" />
+      <CertEKU ID="ID_EKU_WHQL" />
+    </Signer>
+    <Signer ID="ID_SIGNER_WHQL_SHA1" Name="Microsoft Root 2001, drivers">
+      <CertRoot Type="Wellknown" Value="05" />
+      <CertEKU ID="ID_EKU_WHQL" />
+    </Signer>
+    <Signer ID="ID_SIGNER_WHQL_MD5" Name="Microsoft Root 1997, drivers">
+      <CertRoot Type="Wellknown" Value="04" />
+      <CertEKU ID="ID_EKU_WHQL" />
+    </Signer>
+    <Signer ID="ID_SIGNER_POLICY" Name="The key of this VM that signs this policy">
+      <CertRoot Type="TBS" Value="5151515151515151515151515151515151515151515151515151515151515151" />
+    </Signer>
+    <Signer ID="ID_SIGNER_SELENE" Name="The key of this VM that signs Selene's drivers">
+      <CertRoot Type="TBS" Value="D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1" />
+    </Signer>
+  </Signers>
+  <SigningScenarios>
+    <SigningScenario Value="131" ID="ID_SIGNINGSCENARIO_DRIVERS" FriendlyName="Drivers">
+      <ProductSigners>
+        <AllowedSigners>
+          <AllowedSigner SignerId="ID_SIGNER_WINDOWS" />
+          <AllowedSigner SignerId="ID_SIGNER_ELAM" />
+          <AllowedSigner SignerId="ID_SIGNER_HAL" />
+          <AllowedSigner SignerId="ID_SIGNER_WHQL" />
+          <AllowedSigner SignerId="ID_SIGNER_WHQL_SHA1" />
+          <AllowedSigner SignerId="ID_SIGNER_WHQL_MD5" />
+          <AllowedSigner SignerId="ID_SIGNER_SELENE" />
+        </AllowedSigners>
+      </ProductSigners>
+    </SigningScenario>
+  </SigningScenarios>
+  <UpdatePolicySigners>
+    <UpdatePolicySigner SignerId="ID_SIGNER_POLICY" />
+  </UpdatePolicySigners>
+  <CiSigners />
+  <HvciOptions>0</HvciOptions>
+  <BasePolicyID>{5E1E4E00-5167-4ED0-9C4B-0D21B2C0A001}</BasePolicyID>
+  <PolicyID>{5E1E4E00-5167-4ED0-9C4B-0D21B2C0A001}</PolicyID>
+  <Settings>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Name"><Value><String>Selene drivers</String></Value></Setting>
+    <Setting Provider="PolicyInfo" Key="Information" ValueName="Id"><Value><String>1</String></Value></Setting>
+  </Settings>
+</SiPolicy>

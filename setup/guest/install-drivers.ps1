@@ -1,9 +1,10 @@
 # Installs a driver bundle in the VM: signs and installs Selene's display driver
 # and the one that gives unused memory back to Linux, then runs install.ps1 of
 # every other component. Exit code 3010 asks for a restart.
-# Usage: install-drivers.ps1 [-Bundle DIRECTORY] [-Memory GB]
+# Usage: install-drivers.ps1 [-Bundle DIRECTORY] [-Memory GB] [-Key FILE -Password TEXT]
 # -Memory is what the VM has after the restart, if that is not what it has now.
-param([string]$Bundle = $PSScriptRoot, [int]$Memory)
+# -Key is the VM's own certificate with its private key. Without it, the VM has to be in test mode.
+param([string]$Bundle = $PSScriptRoot, [int]$Memory, [string]$Key, [string]$Password)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $home_ = Join-Path $env:ProgramFiles 'Selene'
@@ -16,16 +17,22 @@ function Run {
     $text
 }
 
-# A new certificate signs this build and its private key is then destroyed, so
+# The VM's own certificate signs this build, because Windows trusts only that one. A VM in test
+# mode takes any, so it gets a new one. Either way, the private key is then destroyed here, so
 # nothing else can be signed with it. Everything used here ships with Windows.
-$subject = 'CN=Selene local driver signing'
+$subject = if ($Key) { 'CN=Selene VM Driver Signer' } else { 'CN=Selene local driver signing' }
 $packages = @{ selene = 'driver' }
 if (Test-Path (Join-Path $Bundle 'memory')) { $packages.selene_memory = 'memory' }    # older bundles have none
 $work = Join-Path $env:TEMP "selene-drivers-$PID"
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\LocalMachine\My `
-    -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)
+if ($Key) {
+    try { $cert = Import-PfxCertificate $Key -CertStoreLocation Cert:\LocalMachine\My -Password (ConvertTo-SecureString $Password -AsPlainText -Force) }
+    finally { Remove-Item $Key }
+} else {
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\LocalMachine\My `
+        -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)
+}
 try {
     foreach ($name in 'Root', 'TrustedPublisher') {
         $store = New-Object Security.Cryptography.X509Certificates.X509Store $name, 'LocalMachine'

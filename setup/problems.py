@@ -1,10 +1,26 @@
 """The command "selene check": looks for everything that can keep Selene from working.
 setup/selene loads this file and hands itself over."""
-import shutil
+import json, shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LOW = 5 << 30           # Windows pauses when the drive with its disk is full
+
+# What decides whether Windows loads our drivers. CiTool lists the policies that say which drivers it trusts.
+DRIVERS = r"""
+$guard = Get-CimInstance -Namespace root/Microsoft/Windows/DeviceGuard Win32_DeviceGuard
+$policy = ((CiTool.exe --list-policies -json | Out-String | ConvertFrom-Json).Policies | Where-Object { "{$($_.PolicyID)}" -eq '@POLICY@' })
+$drivers = @{}
+foreach ($device in Get-PnpDevice -PresentOnly -InstanceId 'PCI\VEN_1AF4*' -ErrorAction SilentlyContinue) {
+    $service = (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_Service).Data
+    if ($service) { $drivers[$service] = (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data }
+}
+@{ secure_boot = [bool](Confirm-SecureBootUEFI -ErrorAction SilentlyContinue)
+   test_mode = (Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control).SystemStartOptions -match 'TESTSIGNING'
+   policy = [bool]($policy.IsEnforced -and $policy.IsAuthorized)
+   memory_integrity = $guard.SecurityServicesRunning -contains 2
+   drivers = $drivers } | ConvertTo-Json -Compress
+"""
 
 
 def check(selene, machine, _options):
@@ -14,22 +30,27 @@ def check(selene, machine, _options):
     tests = [
         ("Virtualization", "KVM works", selene.check_kvm),
         ("Graphics card", None, lambda: selene.find_gpu(config["render_node"])[1]),
-        ("QEMU", "It can share your graphics card", lambda: selene.check_qemu(config["render_node"])),
+        ("QEMU", "It can share your graphics card", lambda: selene.check_qemu(config["render_node"], machine.own_key())),
         ("Vulkan for virtual machines", "virglrenderer works", selene.check_render_server),
         ("Firmware", "The files that Windows starts with are there", lambda: firmware(selene, config)),
         ("Other programs", "All of them are installed", selene.check_programs),
         ("Single windows", "FreeRDP is installed", lambda: selene.find_freerdp(single=True)),
         ("Disk space", None, lambda: disk(selene, machine)),
     ]
+    if machine.own_key():
+        tests.append(("Keys", "The keys of this VM are there", lambda: keys(selene, machine)))
     if off:
         tests.append(("Memory", "Enough is free to start Windows", lambda: selene.check_memory(config["memory"])))
     else:
         tests += [
             ("Windows", "It answers", lambda: answers(selene, machine)),
             ("GPU in Windows", None, lambda: gpu(selene, machine)),
+            ("Memory integrity", "It is off, as Selene's drivers need it", lambda: memory_integrity(selene, ask_about_drivers(selene, machine))),
             ("Remote Desktop", "It answers", lambda: remote(selene, machine)),
             ("Unused memory", "Windows gives it back to Linux", lambda: memory(selene, machine)),
         ]
+        if machine.own_key():
+            tests.append(("Selene's drivers", "Windows trusts them, with Secure Boot on and without test mode", lambda: trusted(selene, ask_about_drivers(selene, machine))))
     selene.say("Looking for problems")
     with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(lambda test: one(selene, *test), tests))
@@ -81,3 +102,43 @@ def remote(selene, machine):
 def memory(selene, machine):
     if not selene.gives_back(machine)[0]:
         raise selene.Problem("Windows can't give it back, because the driver for that is missing or doesn't work. Update the drivers.", "drivers")
+
+
+def keys(selene, machine):
+    folder = machine.path("keys")
+    if missing := [name for name in ("driver.key", "driver.crt", "kek.key", "kek.crt", "pk.key", "pk.crt") if not (folder / name).is_file()]:
+        raise selene.Problem(f"{', '.join(missing)} is missing in {folder}. Without this VM's own keys, its drivers can't be updated. Put them back from your backup.")
+
+
+def ask_about_drivers(selene, machine):
+    """What Windows says about everything that decides whether our drivers may load."""
+    answer = machine.ssh(DRIVERS.replace("@POLICY@", selene.part("signing").POLICY_ID), 90)
+    try:
+        return json.loads(answer.stdout)
+    except ValueError:
+        raise selene.Problem(f"Windows didn't tell which drivers it trusts. {selene.windows_error(answer)}", "restart") from None
+
+
+def trusted(selene, found):
+    """Whether Windows loads our drivers as setup arranged it, without test mode."""
+    wrong = []
+    if not found["secure_boot"]:
+        wrong.append("Secure Boot is off.")
+    if found["test_mode"]:
+        wrong.append("Windows runs in test mode.")
+    if not found["policy"]:
+        wrong.append("Windows doesn't use the policy that names this VM's key.")
+    for service, name in (("Selene", "The graphics driver"), ("SeleneMemory", "The driver that gives memory back")):
+        problem = found["drivers"].get(service, "missing")
+        if problem == "missing":
+            wrong.append(f"{name} isn't installed.")
+        elif problem:
+            wrong.append(f"{name} doesn't start (problem {problem} in Windows' Device Manager).")
+    if wrong:
+        raise selene.Problem(" ".join(wrong), "drivers")
+
+
+def memory_integrity(selene, found):
+    if found["memory_integrity"]:
+        raise selene.Problem("Memory integrity is on in Windows. With it, Windows refuses Selene's drivers, or programs get wrong results from your graphics card. "
+                             "In Windows, open Windows Security, Device security, Core isolation details, turn it off and restart Windows.")

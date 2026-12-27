@@ -1,6 +1,5 @@
 # Runs once, at the first logon of a new VM: remote access, power and update
-# settings, and test signing. Progress goes to the serial port, where
-# setup/selene on the host reads it.
+# settings. Progress goes to the serial port, where setup/selene on the host reads it.
 param([string]$TimeZone)
 Start-Transcript C:\selene-setup.log
 $media = $PSScriptRoot
@@ -29,6 +28,10 @@ Set-Value $update NoAutoRebootWithLoggedOnUsers 1
 # No full-screen "finish setting up your PC" page over a session.
 Set-Value HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement ScoobeSystemSettingEnabled 0
 
+# Selene's drivers are refused, or programs get wrong results from the GPU, with memory integrity on.
+# Windows turns it on by itself, but not where it was switched off.
+Set-Value HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity Enabled 0
+
 if ($TimeZone) {
     # The host has a name like Europe/Paris. Windows' own ICU library translates it.
     Add-Type -Namespace Selene -Name Icu -MemberDefinition '[DllImport("icu.dll", CharSet = CharSet.Unicode)] public static extern int ucal_getWindowsTimeZoneID(string id, int length, System.Text.StringBuilder result, int capacity, ref int status);'
@@ -54,6 +57,12 @@ Enable-NetFirewallRule -Name RemoteDesktop-UserMode-In-TCP, RemoteDesktop-UserMo
 
 # Microsoft's own installer takes seconds. Windows' optional component is the same
 # server, but installing it took 10 to 18 minutes, so it is only the fallback.
+# Windows' name lookup can take some minutes to work after the first start.
+for ($i = 0; $i -lt 60; $i++) {
+    try { [Net.Dns]::GetHostAddresses('github.com') | Out-Null; break } catch { Write-Output $_ }
+    if ($i -eq 5) { Say 'Waiting for the internet connection' }
+    Clear-DnsClientCache; Start-Sleep 5
+}
 Say 'Downloading the SSH server from Microsoft'
 $release = 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-Win64-v10.4.0.0.msi'
 $sha256 = '788D8643464A01EB63640A2FD746F9ED23D106B5A901A35F88DC8CD40E446AC9'
@@ -90,7 +99,7 @@ Set-Value HKLM:\SOFTWARE\OpenSSH DefaultShell "$env:WINDIR\System32\WindowsPower
 Set-Service sshd -StartupType Automatic
 New-NetFirewallRule -Name Selene-SSH -DisplayName 'SSH for Selene' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-Null
 
-Say 'Turning on test signing and restarting'
-bcdedit /set testsigning on
+Say 'Windows is set up, restarting'
 Stop-Transcript
+Remove-Item -Recurse -Force $media                    # this script and what it needed
 Restart-Computer -Force

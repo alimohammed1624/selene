@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create and run a Windows 11 VM that uses your Linux GPU through Selene."""
-import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, importlib.util, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, importlib.util, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -11,16 +11,33 @@ MEMORY_NAME = "selene-memory"
 DISK_NEEDED = 40 * GIB          # Windows, its updates and some room
 PACKAGES = "See \"What you need\" in setup/README.md."
 DISK_OPTIONS = "format=qcow2,discard=unmap,cache=none,aio=io_uring"
+# Only the firmware itself may change its variables, so Windows can't replace the Secure Boot keys.
+SECURE_FIRMWARE = ["-global", "driver=cfi.pflash01,property=secure,value=on"]
 # Skips flushes, which is fine for an installation: a broken one starts over.
 INSTALL_DISK_OPTIONS = "format=qcow2,discard=unmap,cache=unsafe"
+# From this build on, Windows can trust a VM's own key for drivers. An older ISO gets this update
+# first. The file is for both versions, and its checksum is the one in Microsoft's Update Catalog.
+TRUSTS_OWN_KEYS = {26100: 8328, 26200: 8328}
+CHECKPOINT = {26100: 1742}      # what the update needs to be there
+UPDATE = {"name": "KB5083631", "size": 4837597757, "sha256": "2f31dc9b31465e30d513483a2c6a373f8c626d36da102716acb287561002ad24",
+          "url": "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/c6284be9-cb7a-4b54-b71a-403491a2b2ec/public/"
+                 "windows11.0-kb5083631-x64_a9979e387050abf3bc9feca1a024033209cbc804.msu"}
 NOTICE = """\
 Before you start:
-  - Windows will run with test signing on and Secure Boot off. Selene's driver
-    isn't signed by Microsoft yet, and Windows only loads it that way.
-  - Don't run programs you don't trust in this VM. They can send commands
+  - Setup makes keys for this VM and signs Selene's drivers with them. Windows
+    then loads the drivers that Microsoft or this VM's key signed. Secure Boot
+    is on, and Windows doesn't run in test mode. Some old drivers won't load.
+  - The keys are in the VM's folder. If you back it up or move it, keep
+    everything in it together.
+@UPDATE@  - Don't run programs you don't trust in this VM. They can send commands
     straight to graphics code on your Linux system.
   - Setup accepts the Windows licence terms for you. It does not activate
     Windows; you need your own licence."""
+UPDATE_NOTICE = """\
+  - Your ISO is older than April 2026, so setup first downloads an update for
+    Windows from Microsoft (@SIZE@ GB). While it works, it needs up to
+    @SPACE@ GB of free disk space.
+"""
 
 
 class Problem(Exception):
@@ -53,6 +70,22 @@ def emit(kind, **fields):
         print(json.dumps({"type": kind, **fields}), flush=True)
     except BrokenPipeError:         # the client is gone, but what it asked for still gets done
         sys.stdout = open(os.devnull, "w")
+
+
+def detail(text, done, total):
+    """How far a long step is. A terminal shows it in one line, a file gets a line now and then."""
+    text = f"{text}: {done / 1e9:.1f} of {total / 1e9:.1f} GB" if total > 100 else f"{text}: {done:.0f}%"
+    tenth = int(10 * done / total)
+    if Output.json:
+        emit("detail", text=text)
+    elif sys.stdout.isatty():
+        print(f"\r  {text}\033[K", end="\n" if done == total else "", flush=True)
+    elif tenth != detail.shown:
+        print(f"  {text}", flush=True)
+    detail.shown = tenth
+
+
+detail.shown = None
 
 
 def result(text, /, **fields):
@@ -160,8 +193,14 @@ class Machine:
                         raise Problem(f"QEMU: {reply['error']['desc']}")
             return reply["return"]
 
-    def boot(self, install=False, window=None):
-        """Start QEMU and wait until it answers. With window, it opens the VM's
+    def own_key(self):
+        """Whether Windows trusts this VM's own key. VMs made before that was possible run in
+        test mode without Secure Boot, and stay like that."""
+        return self.config.get("signing") == "own"
+
+    def boot(self, install=None, window=None):
+        """Start QEMU and wait until it answers. install is "apply" for Windows PE and
+        "first-start" for the start after it. With window, it opens the VM's
         screen in a window, through this QEMU -display option."""
         config, changed = self.config, {}
         for name in ("ssh_port", "rdp_port"):
@@ -174,17 +213,19 @@ class Machine:
         code, code_format, _, vars_format = config["firmware"]
         disk = INSTALL_DISK_OPTIONS if install else DISK_OPTIONS
         media = []
-        if install:
-            for index, (name, path) in enumerate((("windows", config["iso"]), ("answers", self.path("answers.iso")))):
+        if install == "apply":
+            discs = [("windows", config["iso"]), ("answers", self.path("answers.iso")), *([("update", self.path("update.iso"))] if config["update"] else [])]
+            for index, (name, path) in enumerate(discs):
                 media += ["-drive", f"if=none,id={name},media=cdrom,readonly=on,file={escape(path)}",
                           "-device", f"ide-cd,bus=ide.{index},drive={name}" + (",bootindex=1" if name == "windows" else "")]
-        if config.get("games_disk"):
+            media += ["-drive", "if=none,id=progress,format=raw,file=progress.img", "-device", "usb-storage,bus=usb.0,drive=progress,removable=on"]
+        elif config.get("games_disk"):
             media += ["-drive", f"if=none,id=games,{disk},file={escape(config['games_disk'])}", "-device", "nvme,serial=selene1,drive=games"]
         width, height = config["resolution"]
         memory = create_memory(config["memory"] * GIB)
         command = [
             QEMU, "-name", "selene", "-pidfile", self.path("qemu.pid"),
-            "-machine", "q35,accel=kvm,smm=off,memory-backend=mem", *memory_options(memory, config["memory"] * GIB),
+            "-machine", f"q35,accel=kvm,smm={'on' if self.own_key() else 'off'},memory-backend=mem", *(SECURE_FIRMWARE if self.own_key() else []), *memory_options(memory, config["memory"] * GIB),
             "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer",
             "-smp", f"{config['cpus']},sockets=1,cores={config['cpus']}", "-rtc", "base=localtime",
             "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
@@ -429,19 +470,25 @@ def find_gpu(wanted):
 
 
 def find_firmware():
-    """[code, format, variables, format] of a UEFI firmware without Secure Boot,
-    from the descriptions that Linux distributions install for QEMU."""
+    """[code, format, variables, format] of a UEFI firmware with Secure Boot, from the
+    descriptions that Linux distributions install for QEMU. One that comes with keys
+    is as good: this VM gets its own."""
+    found = []
     for path in sorted(Path("/usr/share/qemu/firmware").glob("*.json"), key=lambda path: path.name):
         try:
             about = json.loads(path.read_text())
             targets = [name for target in about["targets"] if target["architecture"] == "x86_64" for name in target["machines"]]
             code, variables = about["mapping"]["executable"], about["mapping"]["nvram-template"]
+            features = set(about.get("features", []))
+            files = [code["filename"], code["format"], variables["filename"], variables["format"]]
         except (OSError, ValueError, KeyError):
             continue
-        unwanted = {"secure-boot", "requires-smm", "enrolled-keys"} & set(about.get("features", []))
-        if any("q35" in name for name in targets) and not unwanted and Path(code["filename"]).is_file() and Path(variables["filename"]).is_file():
-            return [code["filename"], code["format"], variables["filename"], variables["format"]]
-    raise Problem("The UEFI firmware for virtual machines (OVMF) is missing.", "missing", hint=PACKAGES)
+        if any("q35" in name for name in targets) and {"secure-boot", "requires-smm"} <= features and all(Path(name).is_file() for name in files[::2]):
+            found.append(("enrolled-keys" in features, files))
+    if not found:
+        raise Problem("The UEFI firmware with Secure Boot for virtual machines is missing. It is in the package edk2-ovmf (Arch, Fedora), "
+                      "ovmf (Debian, Ubuntu) or qemu-ovmf-x86_64 (openSUSE).", "missing", hint=PACKAGES)
+    return min(found, key=lambda entry: entry[0])[1]
 
 
 def check_kvm():
@@ -452,7 +499,7 @@ def check_kvm():
 
 
 def check_programs():
-    missing = [name for name in ("qemu-img", "ssh", "scp", "ssh-keygen") if not shutil.which(name)]
+    missing = [name for name in ("qemu-img", "ssh", "scp", "ssh-keygen", "openssl") if not shutil.which(name)]
     if not iso_tool():
         missing.append("xorriso")
     if missing:
@@ -481,13 +528,18 @@ def check_memory(gigabytes):
         raise Problem(f"The VM needs {gigabytes} GB of memory, and only {size(free)} is free. Close some programs, or give the VM less.", "memory", hint="The option for that is --memory (at least 4).")
 
 
-def check_disk(directory):
+def disk_needed(update):
+    return DISK_NEEDED + (3 * UPDATE["size"] if update else 0)       # the download, a disc made from it, and what it becomes
+
+
+def check_disk(directory, update):
+    needed = disk_needed(update)
     directory = next(path for path in (directory, *directory.parents) if path.exists())
     if not os.access(directory, os.W_OK):
         raise Problem(f"You can't write to {directory}. Choose another place.", hint="The option for that is --dir.")
     free = shutil.disk_usage(directory).free
-    if free < DISK_NEEDED:
-        raise Problem(f"The VM needs {size(DISK_NEEDED)} of free disk space, and {directory} has {size(free)}. Choose another place.", "disk", hint="The option for that is --dir.")
+    if free < needed:
+        raise Problem(f"Setting the VM up needs {size(needed)} of free disk space, and {directory} has {size(free)}. Choose another place.", "disk", hint="The option for that is --dir.")
 
 
 def check_render_server():
@@ -522,7 +574,7 @@ def warn_disk(sizes):
             say(f"  Note: {directory} has {size(free)} free. The VM pauses if its disk outgrows that.", "note")
 
 
-def check_qemu(render_node):
+def check_qemu(render_node, own_key):
     """Start an empty, paused VM with the same graphics devices."""
     if not shutil.which(QEMU):
         raise Problem("QEMU is missing.", "missing", hint=PACKAGES)
@@ -535,7 +587,7 @@ def check_qemu(render_node):
     if not render_node:
         return
     memory = create_memory(256 << 20)
-    trial = subprocess.run([QEMU, "-machine", "q35,accel=kvm,memory-backend=mem", *memory_options(memory, 256 << 20),
+    trial = subprocess.run([QEMU, "-machine", f"q35,accel=kvm,smm={'on' if own_key else 'off'},memory-backend=mem", *memory_options(memory, 256 << 20),
                             "-S", "-nodefaults", "-qmp", "stdio", *gpu_options(render_node, 512), *give_back_options()],
                            input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', text=True, capture_output=True, timeout=30, pass_fds=[memory])
     os.close(memory)
@@ -544,7 +596,8 @@ def check_qemu(render_node):
 
 
 def check_iso(path):
-    """The edition name to install and the language of a Windows ISO."""
+    """What to install from a Windows ISO: the image's number, name, language and size, and
+    whether Windows needs an update before it can trust the VM's own key."""
     if not path.is_file():
         raise Problem(f"There is no file {path}. Download the Windows 11 ISO from https://www.microsoft.com/software-download/windows11")
     if not os.access(path, os.R_OK):
@@ -559,9 +612,14 @@ def check_iso(path):
             continue
         if about.findtext("ARCH") != "9":
             raise Problem(f"{path.name} is not for 64-bit PCs (x64).")
-        if int(about.findtext("VERSION/BUILD", "0")) < 22000:
+        build, patch = (int(about.findtext(f"VERSION/{name}", "0")) for name in ("BUILD", "SPBUILD"))
+        if build < 22000:
             raise Problem(f"{path.name} contains {image.findtext('NAME')}. Selene needs Windows 11.")
-        return image.findtext("NAME"), about.findtext("LANGUAGES/DEFAULT", "en-US")
+        if build < min(TRUSTS_OWN_KEYS) or patch < CHECKPOINT.get(build, 0):
+            raise Problem(f"{path.name} is too old: it has Windows 11 build {build}.{patch}, and Selene needs version 24H2 from October 2024 or newer. "
+                          "Download a new one from https://www.microsoft.com/software-download/windows11")
+        return {"index": int(image.get("INDEX")), "image": image.findtext("NAME"), "language": about.findtext("LANGUAGES/DEFAULT", "en-US"),
+                "build": f"{build}.{patch}", "bytes": int(image.findtext("TOTALBYTES", "0")), "update": patch < TRUSTS_OWN_KEYS.get(build, 0)}
     raise Problem(f"{path.name} has no Windows 11 Pro, which Remote Desktop needs. It has: {', '.join(names)}.")
 
 
@@ -668,18 +726,20 @@ def check_all(options, directory):
 
     check("kvm", check_kvm)
     check("gpu", find_gpu, options.gpu)
-    check("qemu", check_qemu, found["gpu"][0] if "gpu" in found and "kvm" in found else None)
+    check("qemu", check_qemu, found["gpu"][0] if "gpu" in found and "kvm" in found else None, True)
     check("render server", check_render_server)
     check("firmware", find_firmware)
     check("programs", check_programs)
     check("freerdp", find_freerdp)
     check("memory", check_memory, options.memory)
-    check("disk", check_disk, directory)
+    check("iso", check_iso, options.iso)
+    check("disk", check_disk, directory, "iso" in found and found["iso"]["update"])
+    if options.update:
+        check("update", check_update, options.update)
     if options.games_dir:
         check("games", check_games, options.games_dir.expanduser().absolute(), directory.name)
     if bundle := local_bundle(options):             # otherwise it is downloaded once you agreed
         check("bundle", check_bundle, bundle)
-    check("iso", check_iso, options.iso)
     if problems:
         raise Problem("Your system isn't ready yet:\n" + "\n".join(f"  - {problem.shown()}" for problem in problems),
                       "missing" if any(problem.details["code"] == "missing" for problem in problems) else None)
@@ -709,25 +769,27 @@ def create(machine, options):
             say(f"  Games disk: up to {options.games_disk} GB, {games}", "summary")
         warn_disk({machine.dir: options.disk, **({games.parent: options.games_disk} if games else {})})
         if options.check:
-            return result("Everything is ready", gpu=gpu, notice=NOTICE, dir=str(machine.dir))
-        say(f"\n{NOTICE}\n", "notice")
+            return result("Everything is ready", gpu=gpu, notice=notice(options, found["iso"]), dir=str(machine.dir))
+        say(f"\n{notice(options, found['iso'])}\n", "notice")
         confirm("Create the VM?", options.yes)
         options.bundle = find_bundle(options)
         machine.dir.mkdir(parents=True, exist_ok=True)
         machine.dir.chmod(0o700)
         machine.lock()
-        image, language = found["iso"]
-        machine.save(stage="installing", iso=str(options.iso), image=image, language=language, memory=options.memory, cpus=options.cpus, disk=options.disk,
+        machine.save(stage="installing", step="apply", signing="own", iso=str(options.iso), **found["iso"], memory=options.memory, cpus=options.cpus, disk=options.disk,
                      resolution=options.resolution, hostmem=options.hostmem, render_node=node, firmware=found["firmware"], rdp_listen=options.rdp_listen,
                      games_disk=str(games) if games else None, games_size=options.games_disk)
         remember_new(machine)
     else:
         machine.lock()
+        if machine.config["stage"] == "installing" and not machine.own_key():
+            raise Problem("An older version of Selene started this setup, and this one installs Windows in another way. Delete this VM, which isn't "
+                          "finished, and set Windows up again.", "old-setup", hint=f"To delete it: selene remove --dir {machine.dir}")
         options.bundle = find_bundle(options)
         check_bundle(options.bundle)
         say(f"Continuing the setup in {machine.dir}")
     if machine.config["stage"] == "installing":
-        install_windows(machine)
+        install_windows(machine, options.update)
     install_drivers(machine, options.bundle)
     minutes = (time.monotonic() - started) / 60
     used = sum(path.stat().st_blocks * 512 for path in machine.dir.iterdir() if path.is_file())
@@ -736,27 +798,151 @@ def create(machine, options):
     result("")
 
 
+def notice(options, iso):
+    """What to agree to before a VM is created."""
+    update = UPDATE_NOTICE if iso["update"] else ""
+    if options.update:
+        update = update.replace("downloads an update for\n    Windows from Microsoft (@SIZE@ GB)", "adds the update for\n    Windows that you have already")
+    for name, value in (("SIZE", f"{UPDATE['size'] / 1e9:.1f}"), ("SPACE", f"{disk_needed(True) / GIB:.0f}")):
+        update = update.replace(f"@{name}@", value)
+    return NOTICE.replace("@UPDATE@", update)
+
+
+def check_update(path):
+    path = path.expanduser()
+    if not path.is_file() or path.stat().st_size != UPDATE["size"]:
+        raise Problem(f"{path} isn't the update {UPDATE['name']} for x64 from Microsoft's Update Catalog.", hint="Leave out --update to download it.")
+
+
+def checksum(path, text):
+    """The SHA-256 of a large file."""
+    found, done, total, shown = hashlib.sha256(), 0, path.stat().st_size, 0
+    with open(path, "rb") as file:
+        while block := file.read(8 << 20):
+            found.update(block)
+            done += len(block)
+            if time.monotonic() - shown > 1 or done == total:
+                shown = time.monotonic()
+                detail(text, done, total)
+    return found.hexdigest()
+
+
+def download_large(release, path):
+    """Fetch a large file. What was loaded before an interruption counts."""
+    part = path.with_name(path.name + ".part")
+    for whole in range(2):
+        failures = 0
+        while (have := part.stat().st_size if part.exists() else 0) < release["size"]:
+            request = urllib.request.Request(release["url"], headers={"Range": f"bytes={have}-"} if have else {})
+            shown = 0
+            try:
+                with urllib.request.urlopen(request, timeout=30) as source, open(part, "ab") as file:
+                    if source.status != 206:            # it sends everything again
+                        file.truncate(0)
+                        have = 0
+                    while block := source.read(1 << 20):
+                        file.write(block)
+                        have += len(block)
+                        failures = 0
+                        if time.monotonic() - shown > 1 or have >= release["size"]:
+                            shown = time.monotonic()
+                            detail("Downloaded", have, release["size"])
+                if have < release["size"]:
+                    raise OSError("the connection ended early")
+            except OSError as error:                    # includes every network error
+                failures += 1
+                if failures == 10:
+                    raise Problem(f"The download from Microsoft stopped: {error}. Check your internet connection and try again. It goes on where it stopped.", "download") from None
+                time.sleep(min(3 * failures, 15))
+        if checksum(part, "Checked") == release["sha256"]:
+            part.replace(path)
+            return
+        part.unlink()
+    raise Problem("The download from Microsoft isn't the expected file. Try again later.", "download")
+
+
+def make_disc(target, name, *sources):
+    tool = ["xorriso", "-as", "mkisofs"] if iso_tool() == "xorriso" else [iso_tool()]
+    made = run(*tool, "-quiet", "-iso-level", "3", "-J", "-r", "-V", name, "-graft-points", "-o", target, *sources)
+    if made.returncode:
+        raise Problem(f"The disc {target.name} could not be made: {made.stderr.strip()}")
+
+
+def prepare_update(machine, given):
+    """A disc with the update for Windows. It is kept until Windows is installed."""
+    disc = machine.path("update.iso")
+    if not machine.config["update"] or disc.exists():
+        return
+    file = machine.path("update.msu")
+    if given:
+        check_update(given)
+        say("Checking the update for Windows")
+        file = given.expanduser().absolute()
+        if checksum(file, "Checked") != UPDATE["sha256"]:
+            raise Problem(f"{file} is damaged or was changed.", hint="Leave out --update to download it.")
+    elif not file.exists():
+        say(f"Downloading an update for Windows from Microsoft ({UPDATE['size'] / 1e9:.1f} GB)")
+        download_large(UPDATE, file)
+    new = machine.path("update.iso.new")
+    make_disc(new, "UPDATE", f"update.msu={str(file).replace(chr(92), chr(92) * 2).replace('=', chr(92) + '=')}")
+    new.replace(disc)
+    machine.path("update.msu").unlink(missing_ok=True)
+
+
+def progress_disk():
+    """A small empty disk (FAT16) with a file selene.log, where Windows PE tells what it does."""
+    sectors, table = 16384, 32
+    boot = b"\xeb\x3c\x90SELENE  " + struct.pack("<HBHBHHBHHHLLBBBL", 512, 2, 1, 2, 512, sectors, 0xF8, table, 32, 64, 0, 0, 0x80, 0, 0x29, 1) + b"SELENE     FAT16   "
+    fat = b"\xf8\xff\xff\xff".ljust(table * 512, b"\0")
+    files = b"SELENE     \x08".ljust(32, b"\0") + b"SELENE  LOG\x20".ljust(32, b"\0")
+    return (boot.ljust(510, b"\0") + b"\x55\xaa" + fat * 2 + files).ljust(sectors * 512, b"\0")
+
+
+def read_progress(machine):
+    """What Windows PE has told so far: its steps, and how far its program is in percent."""
+    try:
+        text = machine.path("progress.img").read_bytes().decode("ascii", errors="replace")
+    except FileNotFoundError:
+        return [], None
+    share = re.findall(r"(\d+\.\d)%", text)
+    return re.findall(r"selene: ([^\r\n]+)\r\n", text), float(share[-1]) if share else None
+
+
+def fill_in(name, **values):
+    """A file for Windows from guest/, with its @NAMES@ filled in and Windows' line ends."""
+    text = (HERE / "guest" / name).read_text()
+    for key, value in values.items():
+        text = text.replace(f"@{key}@", str(value).replace("&", "&amp;").replace("<", "&lt;"))
+    return text.replace("\n", "\r\n").encode()
+
+
 def prepare_install(machine):
     """Write the keys, the answer disc and an empty disk. Starts over each time."""
-    config = machine.config
+    config, signing = machine.config, part("signing")
     if not machine.path("password").exists():
         machine.path("password").write_text(f"Aa1{secrets.token_hex(12)}\n")
     for name in ("known_hosts", "id", "id.pub"):
         machine.path(name).unlink(missing_ok=True)
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "selene", "-f", machine.path("id"), check=True)
+    signing.make_keys(sys.modules[__name__], machine)
     answers = machine.path("answers")
     shutil.rmtree(answers, ignore_errors=True)
     answers.mkdir()
-    text = (HERE / "guest/autounattend.xml.in").read_text()
-    for name, value in (("LANGUAGE", config["language"]), ("IMAGE", config["image"]), ("TIMEZONE", time_zone()), ("PASSWORD", machine.path("password").read_text().strip())):
-        text = text.replace(f"@{name}@", value.replace("&", "&amp;").replace("<", "&lt;"))
-    (answers / "autounattend.xml").write_text(text)
+    values = {"LANGUAGE": config["language"], "TIMEZONE": time_zone(), "PASSWORD": machine.path("password").read_text().strip()}
+    (answers / "autounattend.xml").write_bytes(fill_in("autounattend.xml.in", **values))
+    (answers / "unattend.xml").write_bytes(fill_in("unattend.xml.in", **values))
+    (answers / "windows-pe.cmd").write_bytes(fill_in("windows-pe.cmd", INDEX=config["index"], POLICY=signing.POLICY_ID))
+    (answers / "disk.txt").write_bytes(fill_in("disk.txt"))
     shutil.copy(HERE / "guest/first-logon.ps1", answers)
     shutil.copy(machine.path("id.pub"), answers)
-    tool = ["xorriso", "-as", "mkisofs"] if iso_tool() == "xorriso" else [iso_tool()]
-    run(*tool, "-quiet", "-J", "-r", "-V", "SELENE", "-o", machine.path("answers.iso"), answers, check=True)
+    signing.write_policy(sys.modules[__name__], machine, answers / "policy.cip")
+    make_disc(machine.path("answers.iso"), "SELENE", answers)
     shutil.rmtree(answers)
-    shutil.copyfile(config["firmware"][2], machine.path("vars.fd"))
+    machine.path("progress.img").write_bytes(progress_disk())
+    template = machine.path("vars.new")
+    run("qemu-img", "convert", "-f", config["firmware"][3], "-O", "raw", config["firmware"][2], template, check=True)
+    signing.write_variables(sys.modules[__name__], machine, template, machine.path("vars.fd"))
+    template.unlink()
     disks = {machine.path("disk.qcow2"): config["disk"], **({Path(config["games_disk"]): config["games_size"]} if config["games_disk"] else {})}
     for path, gigabytes in disks.items():
         path.unlink(missing_ok=True)
@@ -768,21 +954,106 @@ def time_zone():
     return name if re.fullmatch(r"[A-Za-z0-9_+/-]+", name) else ""
 
 
-def install_windows(machine):
+def install_windows(machine, update):
+    """Two starts: Windows PE puts Windows on the disk and turns the VM off, then
+    Windows starts for the first time and sets itself up."""
+    step = machine.config["step"]           # apply, first-start or started
     if machine.pid():
         say("Windows is still installing")
-    else:
+    elif step == "started" or step == "apply" and read_progress(machine)[0][-1:] != ["done"]:
+        prepare_update(machine, update)
         if machine.path("disk.qcow2").exists():
             say("The last installation was cut off, so Windows installs again from the start")
         prepare_install(machine)
-        machine.boot(install=True)
-        say("Installing Windows. This takes 10 to 30 minutes and needs no input")
-    begin = active = time.monotonic()
-    copying, shown, step, traffic = False, 0, "", None
+        step = "apply"
+        machine.save(step=step)
+        machine.boot(install=step)
+        say("Installing Windows. This takes 20 to 45 minutes and needs no input")
+    begin = time.monotonic()
 
     def report(text):
         say(text if Output.json else f"  {datetime.timedelta(seconds=int(time.monotonic() - begin))}  {text}")
 
+    if step == "apply":
+        watch_copying(machine, report)
+        step = "first-start"
+        machine.save(step=step)
+    if step == "first-start":
+        if not machine.pid():
+            machine.boot(install=step)
+        machine.save(step="started")
+    watch_first_start(machine, report)
+    machine.sync()              # the installation did not wait for the drive
+    machine.save(stage="windows")
+    for name in ("answers.iso", "update.iso", "progress.img"):      # the first holds the password
+        machine.path(name).unlink(missing_ok=True)
+
+
+class Activity:
+    """Notices when an installation stops: it neither reads, writes nor computes any more."""
+
+    def __init__(self):
+        self.since, self.traffic, self.cpu = time.monotonic(), None, 0
+
+    def look(self, machine, drives):
+        traffic = [stats[key] for stats in drives.values() for key in ("rd_bytes", "wr_bytes")]
+        fields = Path(f"/proc/{machine.pid()}/stat").read_text().rpartition(")")[2].split()
+        cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        # An idle Windows takes a few percent of one processor.
+        if traffic != self.traffic or cpu - self.cpu > 60:
+            if traffic != self.traffic and Output.json:
+                emit("written", bytes=drives["system"]["wr_bytes"])
+            self.since, self.traffic, self.cpu = time.monotonic(), traffic, cpu
+        if time.monotonic() - self.since > 300:
+            picture = machine.picture()
+            machine.cut_power()
+            raise Problem(f"The installation stopped making progress. {picture}. The next try starts over.", hint="Run the same command again for that.")
+
+
+def drive_traffic(machine):
+    return {drive["device"]: drive["stats"] for drive in machine.qmp(("query-blockstats", {})) if drive["device"]}
+
+
+def watch_copying(machine, report):
+    """Follow Windows PE until it turns the VM off."""
+    begin, shown, loaded, activity, share = time.monotonic(), 0, False, Activity(), None
+    while True:
+        running = machine.pid()
+        steps, now = read_progress(machine)
+        for step in steps[shown:]:
+            shown += 1
+            if step.startswith("FAILED: "):
+                machine.cut_power()
+                output = re.findall(r"(?:Error: |DISM failed|ERROR: |DiskPart has)[ -~\r\n]+", machine.path("progress.img").read_bytes().decode("ascii", errors="replace"))
+                raise Problem("\n".join([step[8:].strip(), *(re.sub(r"\s+", " ", text).strip() for text in output[-1:]), "The next try starts over."]), hint="Run the same command again for that.")
+            if step != "done":
+                report(step.strip())
+        if not running:
+            if steps[-1:] == ["done"]:
+                return
+            raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. The next try starts over.", hint="Run the same command again for that.")
+        if now is not None and now != share and steps[-1:] != ["done"]:
+            detail(steps[-1] if steps else "Windows", now, 100)
+            share = now
+        try:
+            drives = drive_traffic(machine)
+            if not loaded:
+                # Windows Setup is loaded once the disc was read far beyond the boot loader.
+                loaded = bool(steps) or drives["windows"]["rd_bytes"] > 40 << 20
+                if loaded:
+                    report("Starting Windows' installer")
+                else:
+                    press_key(machine, time.monotonic() - begin)
+            activity.look(machine, drives)
+        except (OSError, ValueError, KeyError):         # QEMU ends right now
+            pass
+        time.sleep(1)
+
+
+def watch_first_start(machine, report):
+    """Follow Windows until it has set itself up and answers over SSH."""
+    shown, step, activity = 0, "", Activity()
+    report("Starting Windows for the first time")
     while True:
         for step in re.findall(r"selene: ([^\r\n]+)", machine.path("serial.log").read_bytes().decode(errors="replace"))[shown:]:
             shown += 1
@@ -793,30 +1064,10 @@ def install_windows(machine):
         if not machine.pid():
             raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. The next try starts over.", hint="Run the same command again for that.")
         if shown and "restarting" in step and machine.reachable():
-            break
-        drives = {drive["device"]: drive["stats"] for drive in machine.qmp(("query-blockstats", {}))}
-        if not copying:
-            # Windows Setup is loaded once the disc was read far beyond the boot loader.
-            copying = drives["windows"]["rd_bytes"] > 40 << 20
-            if copying:
-                report("Copying Windows to the disk")
-            else:
-                press_key(machine, time.monotonic() - begin)
-        now = [drives[name][key] for name in ("windows", "system") for key in ("rd_bytes", "wr_bytes")]
-        if now != traffic:
-            traffic, active = now, time.monotonic()
-            if Output.json:
-                emit("written", bytes=drives["system"]["wr_bytes"])
-        elif time.monotonic() - active > 300:
-            picture = machine.picture()
-            machine.cut_power()
-            raise Problem(f"The installation stopped making progress. {picture}. The next try starts over.", hint="Run the same command again for that.")
+            return
+        with contextlib.suppress(OSError, ValueError, KeyError):        # QEMU ends right now
+            activity.look(machine, drive_traffic(machine))
         time.sleep(1)
-    machine.sync()              # the installation did not wait for the drive
-    machine.save(stage="windows")
-    # The disc holds the password and is no longer needed.
-    machine.qmp(("eject", {"device": "answers", "force": True}), ("eject", {"device": "windows", "force": True}))
-    machine.path("answers.iso").unlink(missing_ok=True)
 
 
 def press_key(machine, seconds):
@@ -835,11 +1086,16 @@ def install_drivers(machine, bundle):
     say(f"Installing Selene {manifest['version']} in Windows")
     folder = "C:/Program Files/Selene/bundle"
     result = machine.ssh(f"$ErrorActionPreference='Stop'; Remove-Item -Recurse -Force '{folder}' -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '{folder}' | Out-Null")
+    with tempfile.TemporaryDirectory() as scratch:
+        extra, options = [], ""
+        if machine.own_key():               # Windows deletes the key as soon as it has signed
+            extra = [Path(scratch, "driver-key.pfx")]
+            options = f" -Key '{folder}/driver-key.pfx' -Password {part('signing').driver_key(sys.modules[__name__], machine, extra[0])}"
+        if result.returncode == 0:
+            result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()), *extra,
+                         HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
     if result.returncode == 0:
-        result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()),
-                     HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
-    if result.returncode == 0:
-        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}; exit $LASTEXITCODE", 900)
+        result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}{options}; exit $LASTEXITCODE", 900)
     if result.returncode not in (0, 3010 & 255, 3010):
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
     machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
@@ -849,6 +1105,12 @@ def install_drivers(machine, bundle):
     machine.sync()
     machine.boot()
     machine.wait_reachable()
+    if machine.own_key():
+        say("Checking Secure Boot and the drivers")
+        problems = part("problems")
+        found = problems.ask_about_drivers(sys.modules[__name__], machine)
+        problems.trusted(sys.modules[__name__], found)
+        problems.memory_integrity(sys.modules[__name__], found)
     say("Checking the GPU and Remote Desktop")
     gpu = guest_gpu(machine, 120)
     if not gpu:
@@ -1763,7 +2025,8 @@ def remove(machine, options):
         raise Problem("Windows is running. Shut it down first.", "running", hint="The command for that is: selene stop")
     if not options.list:
         machine.lock()
-    names = ["disk.qcow2", "vars.fd", "answers.iso", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
+    names = ["disk.qcow2", "vars.fd", "vars.new", "answers.iso", "update.iso", "update.iso.new", "update.msu", "update.msu.part", "progress.img",
+             *(f"keys/{name}.{kind}" for name in ("pk", "kek", "driver") for kind in ("key", "crt", "key.new")), "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
              "qmp.sock", "gamepad.sock", "gamepad.hold", *(f"gamepad{n}.{kind}" for n in (2, 3, 4) for kind in ("sock", "hold")), "mouse.sock", "screen.png", "session", "session.log", "stream.log", "apps.json", "added.json", "gpu.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
     icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]
@@ -1779,7 +2042,7 @@ def remove(machine, options):
         return result("\n".join(f"{size(number):>9}  {path}" for path, number in used.items()), files=used, dir=str(machine.dir), games=games)
     say(f"This deletes the VM in {machine.dir}, with Windows and every file in it:")
     for path in present:
-        say(f"  {size(path.lstat().st_blocks * 512):>9}  {path.name if path.parent == machine.dir else path}")
+        say(f"  {size(path.lstat().st_blocks * 512):>9}  {path.relative_to(machine.dir) if machine.dir in path.parents else path}")
     if icons:
         say(f"  and {len(icons)} pictures of programs in icons")
     confirm("Delete it for good?", options.yes)
@@ -1788,8 +2051,9 @@ def remove(machine, options):
     for path in [*icons, *present]:
         path.unlink()
     try:
-        if machine.path("icons").is_dir():
-            machine.path("icons").rmdir()
+        for name in ("icons", "keys"):
+            if machine.path(name).is_dir():
+                machine.path(name).rmdir()
         machine.dir.rmdir()
         text = "Deleted"
     except OSError:
@@ -2011,6 +2275,7 @@ def main():
 
     new = command(create, "Install Windows with Selene's drivers and remote access, or continue an unfinished setup", bundle)
     new.add_argument("--iso", type=Path, help="your Windows 11 ISO")
+    new.add_argument("--update", type=Path, metavar="FILE", help=f"Microsoft's update {UPDATE['name']} for x64, if you have it already; an older ISO needs it, and setup downloads it otherwise")
     new.add_argument("--disk", type=number(64, 8192), default=256, metavar="GB", help="largest size of the Windows disk; it only takes what is used (default: %(default)s)")
     new.add_argument("--games-dir", type=Path, metavar="DIR", help="add a second disk for games, kept in this directory, for example on another drive")
     new.add_argument("--games-disk", type=number(16, 16384), default=256, metavar="GB", help="largest size of the games disk (default: %(default)s)")
