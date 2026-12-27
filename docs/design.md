@@ -113,8 +113,8 @@ see [below](#setup-and-a-commercial-game-2026-12-25).
    would encode on the CPU, and beside a hidden desktop on the host it was slower.
 
 Constraints: Windows images cannot be redistributed, so users bring their own.
-Until the drivers are signed through Microsoft, setup must turn on test signing
-and turn off Secure Boot, and must say so. Remote access gets a generated
+The drivers aren't signed by Microsoft. New VMs trust a key of their own instead, see
+[below](#windows-without-test-mode-2026-12-28). Remote access gets a generated
 password and listens on localhost unless the user chooses otherwise.
 
 ## Security limits
@@ -701,6 +701,63 @@ and 81 ms against 45 fps and 77 ms.
   woke up the moment the old connection was closed. So nothing keeps one open now.
 - **Remote Desktop can send mouse movement.** Windows gave it to programs as raw input with the flag
   `MOUSE_VIRTUAL_DESKTOP` set as well. Godot accepts only movement without other flags.
+
+## Windows without test mode, 2026-12-28
+
+New VMs run with Secure Boot on and test signing off. Windows 11 24H2 and later can load drivers signed
+with a private key since build 26100.8328 or 26200.8328, April 2026. Microsoft calls this
+[custom kernel signers](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers).
+
+```text
+KEK, in the VM's firmware  →  signs the policy, on the EFI partition  →  names the driver certificate  →  signs selene.sys
+```
+
+### How setup does it
+
+1. `setup/signing.py` makes three RSA keys for the VM on Linux: PK, KEK and the driver's. It writes the
+   firmware's variables itself: our PK and KEK beside Microsoft's KEKs, db and dbx. QEMU runs the
+   firmware in SMM with `cfi.pflash01.secure=on`, so Windows can't replace those keys.
+2. It takes the prepared policy, `setup/signing/policy.bin`, replaces two hashes and signs it with the KEK.
+   So no Windows is needed to make a VM's policy.
+3. The first start is Windows PE. `setup/guest/windows-pe.cmd` applies the image, adds KB5083631 if the ISO is older,
+   copies the policy to `EFI\Microsoft\Boot\CiPolicies\Active`, switches memory integrity off and turns the VM off.
+4. Windows then starts for the first time and finds the policy.
+5. `install-drivers.ps1` signs the drivers with the VM's own certificate. `selene update-drivers` does the same later,
+   and Windows needs no reset, because the certificate stays the same.
+
+The field `signing` in `config.json` is `own` for such a VM. Without it, a VM is an older one in test mode,
+and nothing changes for it: neither its QEMU options nor how its drivers are signed.
+
+### Decisions
+
+- **Windows PE applies the image, not Windows Setup.** The update and the policy have to be on the disk before the first
+  start, and Setup has no step for the policy.
+- **The policy covers the kernel only.** It is the kernel part of Windows' `DefaultWindows_Enforced.xml`, without the roots for
+  Insider builds and Microsoft's 2010 test root. Programs aren't restricted.
+- **The driver key goes to Windows for a moment.** Making catalogs needs Windows, and signing there uses only what Windows
+  ships with. It travels locked with a password that is used once, and Windows deletes it after signing.
+- **Existing VMs aren't converted.** Windows only turns this on when it is installed. A policy added later did nothing.
+
+### What we learned
+
+- **A small USB disk tells what Windows PE does.** Windows PE has no driver for the serial port. It writes to a
+  FAT disk of 8 MB, and the host looks for text in that file while Windows PE runs. DISM's percentages arrive too.
+- **Drivers with Microsoft's attestation signature load.** They carry the same basic usage in their certificate as
+  certified ones. Tested: WinFsp 2.2, Dokany 2.3.1, tap-windows6 9.27 and ovpn-dco 2.8.15 (attested), and Wintun 0.14.1
+  and WireGuardNT 1.1 ("extended verification").
+- **Old cross-signed drivers are refused**, like WinPcap 4.1.3. Windows' own driver policy refuses it too. To allow one, add a rule
+  with its certificate or its hash to `policy.xml`, raise `VersionEx`, sign the policy with that VM's KEK and install it with
+  `CiTool --update-policy`. We don't: each such rule also lets that driver's known holes in.
+- **Memory integrity gives wrong results.** With it on, the drivers loaded, but the compute test read wrong
+  data from shared memory. The cause is open. An independent check also saw the drivers refused. Setup switches it off, and
+  `selene check` reports it.
+- **A name lookup failed for some minutes** after one first start. `first-logon.ps1` now waits for it.
+
+### Not solved
+
+- A policy with another version or other rules for VMs that exist already. It would need `CiTool`, and the KEK that is in their folder.
+- What Windows does when the certificates expire, in 20 years.
+- A later yearly version of Windows (25H2 to 26H2) in such a VM is untested.
 
 ## Building Windows drivers with lld: lessons
 

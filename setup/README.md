@@ -14,24 +14,25 @@ setup/selene play         # the same for games, with your gamepad
 </p>
 
 > [!WARNING]
-> Windows runs with **test signing on and Secure Boot off**, because Selene's
-> driver isn't signed by Microsoft yet. Don't run programs you don't trust in
-> the VM: they can send commands straight to graphics code on your host.
+> Don't run programs you don't trust in the VM: they can send commands straight
+> to graphics code on your host.
 
 ## What you need
 
 - A 64-bit Linux PC with KVM, and a GPU with a working Vulkan driver.
-- About 40 GB of free disk space, plus room for your games.
-- A Windows 11 ISO that contains **Pro**, from
+- About 40 GB of free disk space, plus room for your games. With an ISO from before
+  May 2026, setup needs 54 GB while it works.
+- A Windows 11 ISO that contains **Pro**, version 24H2 or newer, from
   [Microsoft](https://www.microsoft.com/software-download/windows11), and your
-  own licence. Setup doesn't activate Windows.
+  own licence. Setup doesn't activate Windows. A new ISO saves you
+  [a download of 4.8 GB](#windows-without-test-mode).
 - Python 3.9, QEMU 9.2 with its OpenGL, virtio-gpu, GTK and USB redirection
-  parts, virglrenderer with Venus, OVMF, OpenSSH, xorriso and FreeRDP 3.
+  parts, virglrenderer with Venus, OVMF with Secure Boot, OpenSSL, OpenSSH, xorriso and FreeRDP 3.
 
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed qemu-desktop edk2-ovmf virglrenderer vulkan-icd-loader openssh libisoburn freerdp
+sudo pacman -S --needed qemu-desktop edk2-ovmf virglrenderer vulkan-icd-loader openssl openssh libisoburn freerdp
 ```
 
 `create` checks all of this first and lists everything that is missing. It
@@ -44,11 +45,12 @@ setup/selene create --iso ~/Downloads/Win11.iso
 ```
 
 It asks once, then downloads [Selene's drivers](#drivers), installs Windows, signs and installs the drivers, sets up
-remote access and checks that Windows can use your GPU. On our test PC this
-took 20 minutes and 16 GB of disk. A slow drive or connection makes it longer.
+remote access and checks that Windows trusts the drivers and can use your GPU. On our test PC this
+took @MINUTES@ minutes and @DISK@ GB of disk, not counting the download of an update for an older ISO. A slow drive
+or connection makes it longer.
 
-If it is interrupted, run the same command again. An unfinished Windows
-installation starts over; a finished one is kept, and setup continues with the
+If it is interrupted, run the same command again. A download continues where it stopped. An
+unfinished Windows installation starts over; a finished one is kept, and setup continues with the
 drivers.
 
 | Option | Default | |
@@ -60,9 +62,31 @@ drivers.
 | `--games-dir DIR` | none | Adds drive G: for games, kept in this directory, for example on another SSD |
 | `--resolution WxH` | 1920x1080 | Picture size for `play` |
 | `--hostmem MB` | 16384 | GPU memory that programs can have mapped at once. It takes address space, not memory |
+| `--update FILE` | none | The update KB5083631 for x64, if you have it already. It is only used for an older ISO |
 | `--rdp-listen ADDRESS` | 127.0.0.1 | `0.0.0.0` lets other computers try to log in |
 
 `selene settings` changes memory, CPUs, resolution and `--hostmem` later.
+
+## Windows without test mode
+
+Windows runs with **Secure Boot on and test mode off**. It loads Selene's drivers although Microsoft
+didn't sign them, because they are signed with a key that belongs to your VM, and the VM's
+firmware vouches for that key. Microsoft made this for companies with their own drivers and calls it
+[custom kernel signers](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers).
+
+- **Back the VM's folder up as a whole.** The keys are in `keys`. Windows can't use a copy
+  of the disk with another VM's keys, and without `keys` you can't update the drivers.
+- **Keep `keys` to yourself.** Setup makes the keys on your computer and never uploads them.
+  To sign the drivers, Windows gets the driver key for a moment and deletes it. It never gets the other two.
+- **An ISO from before May 2026 needs an update first.** Setup downloads it from Microsoft
+  (4.8 GB, KB5083631), checks it, and adds it before Windows starts for the first time.
+- **Other drivers work if Microsoft signed them**, as for nearly all current ones. We tried WinFsp, Dokany,
+  Wintun, WireGuard and OpenVPN's two. **Drivers from before 2021 that only their maker signed don't
+  load**, like the one in WinPcap 4.1.3. Take a newer version or a successor, like Npcap.
+- **Leave memory integrity off** in Windows Security. With it, Windows refuses Selene's drivers, or
+  programs get wrong results from your GPU. Setup switches it off, and `selene check` says so if it is on.
+- **VMs that you made earlier stay in test mode** and work as before. Windows only accepts such a
+  key when it is installed. To change over, make a new VM.
 
 ## Use it
 
@@ -251,8 +275,9 @@ to ask for a restart.
 
 **Signing uses only what Windows ships with.** PowerShell makes the catalog
 (`New-FileCatalog`) and signs it and the driver (`Set-AuthenticodeSignature`),
-so Microsoft's `signtool` and `Inf2Cat` are neither needed nor shared. Each VM
-makes its own certificate and destroys the private key right after signing.
+so Microsoft's `signtool` and `Inf2Cat` are neither needed nor shared. The drivers get
+[your VM's own certificate](#windows-without-test-mode). In an older VM, which runs in test mode,
+Windows makes a new one each time.
 
 ## Memory
 
@@ -307,6 +332,7 @@ VM takes now.
   [Microsoft's releases on GitHub](https://github.com/PowerShell/Win32-OpenSSH),
   checked against a fixed checksum, because the one in Windows took up to 18
   minutes to install. Windows Update doesn't update it.
+- Secure Boot is on. An [older VM](#windows-without-test-mode) runs without it.
 - The VM has no TPM, so Microsoft doesn't count it as a supported PC. Yearly
   Windows versions may not be offered.
 
@@ -342,8 +368,9 @@ VM takes now.
 - **Few games have been tested.** The Black Myth: Wukong benchmark runs, at
   [89% of its speed on Linux](../README.md#speed). In a `play` session its counter
   showed 71 frames a second, and about 53 different ones reached the screen.
-- **Games with anti-cheat may refuse to run** in a VM or with test signing on.
-  Setup does nothing to hide either.
+- **Games with anti-cheat may refuse to run** in a VM, and in an older VM also because of
+  test mode. Setup does nothing to hide either.
+- **Old drivers may not load.** See [Windows without test mode](#windows-without-test-mode).
 - **If your drive fills up, Windows pauses.** Free some space and run
   `selene start`.
 

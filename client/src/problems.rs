@@ -31,6 +31,7 @@ fn help(code: &str, place: &str) -> Option<Help> {
         "still-on" => ("force", None, "Cut the Power…"),
         "no-vm" => ("choose-vm", None, "Choose a VM…"),
         "disk" => ("folder", None, "Open Its Folder"),
+        "old-setup" => ("delete", None, "Delete It…"),
         "no-answer" | "qemu" | "freerdp" | "helper" => CHECK,
         _ => return None,
     })
@@ -171,6 +172,7 @@ mod tests {
         assert_eq!(help("signed-out", "").map(|help| help.0), Some("restart"));
         assert_eq!(help("programs-open", "desktop").map(|help| help.0), Some("desktop"));
         assert_eq!(help("missing", "").and_then(|help| help.1), Some("what-you-need"));
+        assert_eq!(help("old-setup", "").map(|help| help.0), Some("delete"));
         assert_eq!(help("busy", ""), None);
     }
 

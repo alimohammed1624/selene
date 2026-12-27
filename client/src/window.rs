@@ -291,6 +291,9 @@ impl Ui {
         plain("drivers", |ui| {
             glib::spawn_future_local(settings::update_drivers(ui.clone()));
         });
+        plain("delete", |ui| {
+            glib::spawn_future_local(settings::delete_vm(ui.clone()));
+        });
         plain("choose-vm", |ui| {
             glib::spawn_future_local(settings::choose_vm(ui.clone()));
         });

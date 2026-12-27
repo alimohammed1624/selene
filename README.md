@@ -45,7 +45,7 @@ GPU your Linux desktop is using.
 ## Try it
 
 You need a Linux PC with KVM, a Vulkan-capable GPU, about 40 GB of free disk space
-and your own Windows 11 ISO. [The setup guide](setup/README.md#what-you-need) lists
+(54 GB with an ISO from before May 2026) and your own Windows 11 ISO. [The setup guide](setup/README.md#what-you-need) lists
 the packages.
 
 ```sh
@@ -54,7 +54,7 @@ setup/selene install    # adds "selene" to your terminal and application menu
 selene                  # opens the window, which sets up Windows with you
 ```
 
-Setting up Windows took 20 to 30 minutes on our test PC. The window needs GTK 4.14
+Setting up Windows took about @MINUTES@ minutes on our test PC, without downloads. The window needs GTK 4.14
 and libadwaita 1.5. It is downloaded (1 MB), or you can
 [build it yourself](client/README.md#build).
 
@@ -93,9 +93,8 @@ has all commands.
 <p align="center"><sub>A DirectX 12 game from the VM in the Moonlight app. <a href="https://github.com/godotengine/tps-demo">Third Person Shooter Demo</a> by Juan Linietsky, Fernando Miguel Calabró and contributors, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</sub></p>
 
 > [!WARNING]
-> The VM allows test-signed drivers and runs without Secure Boot. Don't run
-> untrusted programs in it: they can send commands straight to graphics code on
-> your host.
+> Don't run untrusted programs in the VM: they can send commands straight to
+> graphics code on your host.
 
 ## Status
 
@@ -112,6 +111,7 @@ has all commands.
 | A large commercial game | ✅ The Black Myth: Wukong benchmark, with its copy protection untouched, reaches [89% of its speed on Linux](#speed) |
 | A window for opening programs | ✅ Windows programs in their own windows on KDE Plasma's window manager, and Steam games. See [what was tested](setup/README.md#known-limits) |
 | Giving unused memory back | ✅ An idle 16 GB VM takes about 4 GB instead of 16, and programs get the rest back when they need it, more slowly if Linux itself is short of memory. See [the measurements](setup/README.md#memory) |
+| Windows without test mode | ✅ New VMs run with Secure Boot on. [How it works and what it means](setup/README.md#windows-without-test-mode) |
 | One-command setup with remote access | ✅ Remote Desktop, sound, clipboard and a virtual gamepad. See the [setup guide](setup/README.md) |
 | Playing in the Moonlight app | ✅ On the same computer only, with sound, mouse and up to four gamepads. [How it compares](setup/README.md#play-in-moonlight) |
 | 32-bit games, DirectX 9 | Untested |
@@ -276,7 +276,7 @@ unset RUSTUP_HOME CARGO_HOME
 ## Test VM
 
 This separate VM is for working on the drivers. Its tests throw its contents away.
-The warning [above](#try-it) applies to it too.
+The warning [above](#try-it) applies to it too, and it runs in test mode without Secure Boot.
 
 You need QEMU, xorriso, OVMF, access to `/dev/kvm` and your own Windows 11 ISO.
 The VM uses 12 GB of memory (`MEMORY=16G` changes that), 8 virtual CPUs and up to 80 GB of disk. The
@@ -351,8 +351,10 @@ The [design notes](docs/design.md) cover the tests each step must pass.
 - **A program may hang or crash if the GPU is reset or disabled.** Windows and other programs carry on.
 - **The Wukong benchmark's results chart has a white background.** It is see-through on Linux. We don't know the cause yet.
 - **Windows' Task Manager shows memory that was given back as in use.** See [Memory](setup/README.md#memory).
-- **Drivers are test-signed.** Until Microsoft signs them, Windows needs test mode on and Secure Boot off.
-- **Games with anti-cheat may refuse to run**, because of the VM or test mode.
+- **Microsoft hasn't signed the drivers.** Each new VM signs them with a key of its own, so they can't be installed in any other Windows without test mode. VMs from before stay in test mode.
+- **Very old drivers don't load** in new VMs. See [Windows without test mode](setup/README.md#windows-without-test-mode).
+- **Memory integrity must stay off in Windows.** With it, compute results were wrong. We don't know the cause yet.
+- **Games with anti-cheat may refuse to run**, because of the VM.
 
 ## Clean room
 

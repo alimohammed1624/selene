@@ -100,6 +100,8 @@ pub enum Event {
     Note(String),
     /// Bytes that the Windows installation has written so far.
     Written(u64),
+    /// How far the step that was reported last is.
+    Detail(String),
     State(Box<Vm>),
     /// The command did what it was asked. It may go on, as long as a game is open.
     Result(Value),
@@ -115,6 +117,7 @@ pub fn parse(line: &str) -> Option<Event> {
     match value.get("type")?.as_str()? {
         "progress" => Some(Event::Progress(read(value.get("text")?)?)),
         "note" => Some(Event::Note(read(value.get("text")?)?)),
+        "detail" => Some(Event::Detail(read(value.get("text")?)?)),
         "written" => Some(Event::Written(read(value.get("bytes")?)?)),
         "state" => Some(Event::State(Box::new(read(&value)?))),
         "error" => Some(Event::Error(read(&value)?)),
@@ -229,6 +232,7 @@ mod tests {
     fn reads_what_the_command_prints() {
         assert_eq!(parse(r#"{"type": "progress", "text": "Starting Windows"}"#), Some(Event::Progress("Starting Windows".into())));
         assert_eq!(parse(r#"{"type": "written", "bytes": 42}"#), Some(Event::Written(42)));
+        assert_eq!(parse(r#"{"type": "detail", "text": "Downloaded: 1.0 of 4.8 GB"}"#), Some(Event::Detail("Downloaded: 1.0 of 4.8 GB".into())));
         let Some(Event::Error(failure)) = parse(r#"{"type": "error", "text": "No", "code": null}"#) else { panic!() };
         assert!(!failure.is("memory") && failure.text == "No");
         let Some(Event::Error(failure)) = parse(r#"{"type": "error", "text": "No", "code": "programs-open", "windows": ["Paint"]}"#) else {

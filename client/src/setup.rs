@@ -377,13 +377,16 @@ impl Setup {
 
         let begin = glib::monotonic_time();
         let written = Rc::new(Cell::new(0));
+        let detail = Rc::new(RefCell::new(String::new()));
         let ticking = glib::timeout_add_seconds_local(
             1,
             glib::clone!(
                 #[strong]
                 written,
+                #[strong]
+                detail,
                 move || {
-                    about.set_label(&progress((glib::monotonic_time() - begin) / 1_000_000, written.get()));
+                    about.set_label(&progress((glib::monotonic_time() - begin) / 1_000_000, written.get(), &detail.borrow()));
                     glib::ControlFlow::Continue
                 }
             ),
@@ -399,7 +402,11 @@ impl Setup {
                     },
                     |event| match event {
                         Event::Written(bytes) => written.set(*bytes),
+                        Event::Detail(text) => {
+                            detail.replace(text.clone());
+                        }
                         Event::Progress(text) => {
+                            detail.replace(String::new());
                             // The step that was shown so far is done.
                             if step.label() != "Starting" {
                                 let row = adw::ActionRow::builder().title(glib::markup_escape_text(&step.label())).build();
@@ -457,9 +464,15 @@ fn place_in(folder: &Path) -> PathBuf {
     if empty { folder.to_owned() } else { folder.join("selene-windows") }
 }
 
-fn progress(seconds: i64, written: u64) -> String {
+/// The time so far, and how far the step is or how much was written.
+fn progress(seconds: i64, written: u64, detail: &str) -> String {
     let time = format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if written == 0 { time } else { format!("{time}, {:.1} GB written", written as f64 / 1e9) }
+    match (detail, written) {
+        ("", 0) => time,
+        ("", _) => format!("{time}, {:.1} GB written", written as f64 / 1e9),
+        // The step's name is shown already.
+        _ => format!("{time}, {}", detail.rsplit(": ").next().unwrap_or(detail)),
+    }
 }
 
 #[cfg(test)]
@@ -468,8 +481,9 @@ mod tests {
 
     #[test]
     fn describes_progress() {
-        assert_eq!(progress(65, 0), "0:01:05");
-        assert_eq!(progress(3725, 9_260_000_000), "1:02:05, 9.3 GB written");
+        assert_eq!(progress(65, 0, ""), "0:01:05");
+        assert_eq!(progress(3725, 9_260_000_000, ""), "1:02:05, 9.3 GB written");
+        assert_eq!(progress(65, 5, "Downloaded: 1.2 of 4.8 GB"), "0:01:05, 1.2 of 4.8 GB");
     }
 
     #[test]

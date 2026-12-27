@@ -48,6 +48,7 @@ says stdout '{"event": "check", "codecs": ["h264"], "missing": ["videoparsersbad
 says stdout '{"event": "check", "codecs": [], "missing": []}' 0; fails moon open Game --moonlight --json --dir "$home/one"; has '"code": "no-encoder"'
 python3 -I "$here/test-moonlight.py"
 python3 -I "$here/test-programs.py"
+python3 -I "$here/test-signing.py"
 
 # What a terminal is told to type doesn't reach the window, which has buttons.
 fails selene start --dir "$home/three"; has "selene create"; fails selene start --json --dir "$home/three"; has '"code": "no-vm"'; [[ $out != *"selene create"* ]]
@@ -100,6 +101,10 @@ for i in 1 2 3 4 5; do
   wait $one || selene settings --dir "$home/two" --memory $((10 + i)) > /dev/null; wait $two || selene settings --dir "$home/two" --cpus $((10 + i)) > /dev/null
   out=$(selene status --dir "$home/two"); has "$((10 + i)) GB memory, $((10 + i)) CPUs"
 done
+
+# A setup that an older version started can't go on. It says so, and "remove" clears it, with the keys of a newer VM.
+mkdir "$home/four"; echo '{"stage": "installing"}' > "$home/four/config.json"; fails selene create --yes --json --dir "$home/four"; has '"code": "old-setup"'
+mkdir "$home/four/keys"; touch "$home/four/keys/"{pk.key,driver.crt}; out=$(selene remove --yes --dir "$home/four"); has "keys/pk.key"; [[ ! -e $home/four ]]
 
 # Checking never goes on with an installation, and removing keeps other people's files.
 echo '{"stage": "installing"}' > "$home/two/config.json"; fails selene create --check --dir "$home/two"; has "without --check"

@@ -34,7 +34,7 @@ client (Rust, GTK 4)  →  setup/selene --json  →  SSH  →  selene-apps.exe i
 
 The client only draws and asks. `setup/selene` is the one place that knows how to
 run the VM, and the client starts it for everything. With `--json`, it prints one
-object per line: `progress`, `note`, `written`, `state`, and at the end `result`
+object per line: `progress`, `detail`, `note`, `written`, `state`, and at the end `result`
 or `error`. An error can have a `code`, which tells the client what help to offer.
 
 **The client never tells the user to type a command.** In `setup/selene`, a `Problem` keeps

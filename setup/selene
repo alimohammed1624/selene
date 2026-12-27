@@ -899,13 +899,13 @@ def progress_disk():
 
 
 def read_progress(machine):
-    """What Windows PE has told so far: its steps, and how far its program is in percent."""
+    """What Windows PE has told so far: its steps, and the percentages that its programs printed,
+    with their places. Those of an earlier program can still be there."""
     try:
         text = machine.path("progress.img").read_bytes().decode("ascii", errors="replace")
     except FileNotFoundError:
-        return [], None
-    share = re.findall(r"(\d+\.\d)%", text)
-    return re.findall(r"selene: ([^\r\n]+)\r\n", text), float(share[-1]) if share else None
+        return [], set()
+    return re.findall(r"selene: ([^\r\n]+)\r\n", text), {(found.start(), float(found[1])) for found in re.finditer(r"(\d+\.\d)%", text)}
 
 
 def fill_in(name, **values):
@@ -1016,12 +1016,13 @@ def drive_traffic(machine):
 
 def watch_copying(machine, report):
     """Follow Windows PE until it turns the VM off."""
-    begin, shown, loaded, activity, share = time.monotonic(), 0, False, Activity(), None
+    begin, shown, loaded, activity, earlier, share = time.monotonic(), 0, False, Activity(), set(), 0
     while True:
         running = machine.pid()
-        steps, now = read_progress(machine)
+        steps, percent = read_progress(machine)
         for step in steps[shown:]:
             shown += 1
+            earlier, share = percent, 0
             if step.startswith("FAILED: "):
                 machine.cut_power()
                 output = re.findall(r"(?:Error: |DISM failed|ERROR: |DiskPart has)[ -~\r\n]+", machine.path("progress.img").read_bytes().decode("ascii", errors="replace"))
@@ -1032,9 +1033,11 @@ def watch_copying(machine, report):
             if steps[-1:] == ["done"]:
                 return
             raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. The next try starts over.", hint="Run the same command again for that.")
-        if now is not None and now != share and steps[-1:] != ["done"]:
-            detail(steps[-1] if steps else "Windows", now, 100)
+        if (now := max((value for _, value in percent - earlier), default=0)) > share:
             share = now
+            detail(steps[-1], share, 100)
+            if share == 100:                # adding an update counts to 100 more than once
+                earlier, share = percent, 0
         try:
             drives = drive_traffic(machine)
             if not loaded:

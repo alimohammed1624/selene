@@ -131,7 +131,7 @@ pub fn open(ui: &Rc<Ui>) {
         dialog,
         move |_| {
             dialog.close();
-            glib::spawn_future_local(delete_vm(ui.clone()));
+            let _ = WidgetExt::activate_action(&ui.window, "win.delete", None);
         }
     ));
     full_screen.connect_active_notify(glib::clone!(
@@ -175,7 +175,7 @@ pub fn open(ui: &Rc<Ui>) {
 }
 
 /// Deletes the VM, after naming everything that is lost with it.
-async fn delete_vm(ui: Rc<Ui>) {
+pub async fn delete_vm(ui: Rc<Ui>) {
     let place = format!("--dir={}", ui.dir());
     if ui.vm.borrow().power != "off" {
         let dialog = adw::AlertDialog::new(
