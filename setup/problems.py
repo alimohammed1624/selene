@@ -15,7 +15,8 @@ foreach ($device in Get-PnpDevice -PresentOnly -InstanceId 'PCI\VEN_1AF4*' -Erro
     $service = (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_Service).Data
     if ($service) { $drivers[$service] = (Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data }
 }
-@{ secure_boot = [bool](Confirm-SecureBootUEFI -ErrorAction SilentlyContinue)
+try { $secure = Confirm-SecureBootUEFI } catch { $secure = $false }      # firmware without Secure Boot gives an error
+@{ secure_boot = $secure
    test_mode = (Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control).SystemStartOptions -match 'TESTSIGNING'
    policy = [bool]($policy.IsEnforced -and $policy.IsAuthorized)
    memory_integrity = $guard.SecurityServicesRunning -contains 2
