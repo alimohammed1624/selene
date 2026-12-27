@@ -165,9 +165,10 @@ def test_answer_files(_machine):
 def test_windows_answers(_machine):
     good = {"secure_boot": True, "test_mode": False, "policy": True, "memory_integrity": False, "drivers": {"Selene": 0, "SeleneMemory": 0}}
     problems.trusted(selene, good)
+    problems.trusted(selene, {**good, "drivers": {"Selene": 0}})
     problems.memory_integrity(selene, good)
     for change, words in (({"secure_boot": False}, "Secure Boot is off"), ({"test_mode": True}, "test mode"), ({"policy": False}, "policy"),
-                          ({"drivers": {"Selene": 52, "SeleneMemory": 0}}, "refuses the graphics driver"), ({"drivers": {"Selene": 43, "SeleneMemory": 0}}, "problem 43"), ({"drivers": {"Selene": 0}}, "isn't installed")):
+                          ({"drivers": {"Selene": 52, "SeleneMemory": 0}}, "refuses the graphics driver"), ({"drivers": {"Selene": 43, "SeleneMemory": 0}}, "problem 43"), ({"drivers": {"SeleneMemory": 0}}, "isn't installed")):
         assert words in refused(problems.trusted, selene, {**good, **change})
     assert "Core isolation" in refused(problems.memory_integrity, selene, {**good, "memory_integrity": True})
 

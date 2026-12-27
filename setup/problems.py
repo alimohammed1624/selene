@@ -133,7 +133,7 @@ def trusted(selene, found):
     if not found["policy"]:
         wrong.append("Windows doesn't use the policy that names this VM's key.")
     for service, name in (("Selene", "The graphics driver"), ("SeleneMemory", "The driver that gives memory back")):
-        problem = found["drivers"].get(service, "missing")
+        problem = found["drivers"].get(service, 0 if service == "SeleneMemory" else "missing")      # older bundles have none
         if problem == "missing":
             wrong.append(f"{name} isn't installed.")
         elif problem in (39, 52):
