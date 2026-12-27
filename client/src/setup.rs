@@ -164,7 +164,7 @@ impl Setup {
         dir_row.set_activatable_widget(Some(&change));
         let memory = settings::spin("Memory", "In GB. Windows uses it only while it is on", (4, memory - 1), vm.suggested.memory.max(4));
         let cpus = settings::spin("Processors", "CPU cores that Windows may use", (2, cpus.min(64)), vm.suggested.cpus.max(2));
-        let disk = settings::spin("Largest disk size", "In GB. It takes only what Windows fills, at first about 16", (64, 8192), 256);
+        let disk = settings::spin("Largest disk size", "In GB. It takes only what Windows fills, at first about 21", (64, 8192), 256);
         place.add(&dir_row);
         place.add(&memory);
         place.add(&cpus);

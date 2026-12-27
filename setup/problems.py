@@ -132,6 +132,8 @@ def trusted(selene, found):
         problem = found["drivers"].get(service, "missing")
         if problem == "missing":
             wrong.append(f"{name} isn't installed.")
+        elif problem in (39, 52):
+            wrong.append(f"Windows refuses {name[0].lower()}{name[1:]}, because it doesn't trust its signature.")
         elif problem:
             wrong.append(f"{name} doesn't start (problem {problem} in Windows' Device Manager).")
     if wrong:

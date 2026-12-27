@@ -45,7 +45,7 @@ GPU your Linux desktop is using.
 ## Try it
 
 You need a Linux PC with KVM, a Vulkan-capable GPU, about 40 GB of free disk space
-(54 GB with an ISO from before May 2026) and your own Windows 11 ISO. [The setup guide](setup/README.md#what-you-need) lists
+(49 GB with an ISO from before May 2026) and your own Windows 11 ISO. [The setup guide](setup/README.md#what-you-need) lists
 the packages.
 
 ```sh
@@ -54,7 +54,7 @@ setup/selene install    # adds "selene" to your terminal and application menu
 selene                  # opens the window, which sets up Windows with you
 ```
 
-Setting up Windows took about @MINUTES@ minutes on our test PC, without downloads. The window needs GTK 4.14
+Setting up Windows took about 20 minutes on our test PC, without downloads. The window needs GTK 4.14
 and libadwaita 1.5. It is downloaded (1 MB), or you can
 [build it yourself](client/README.md#build).
 

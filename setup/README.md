@@ -21,7 +21,7 @@ setup/selene play         # the same for games, with your gamepad
 
 - A 64-bit Linux PC with KVM, and a GPU with a working Vulkan driver.
 - About 40 GB of free disk space, plus room for your games. With an ISO from before
-  May 2026, setup needs 54 GB while it works.
+  May 2026, setup needs 49 GB while it works.
 - A Windows 11 ISO that contains **Pro**, version 24H2 or newer, from
   [Microsoft](https://www.microsoft.com/software-download/windows11), and your
   own licence. Setup doesn't activate Windows. A new ISO saves you
@@ -46,7 +46,7 @@ setup/selene create --iso ~/Downloads/Win11.iso
 
 It asks once, then downloads [Selene's drivers](#drivers), installs Windows, signs and installs the drivers, sets up
 remote access and checks that Windows trusts the drivers and can use your GPU. On our test PC this
-took @MINUTES@ minutes and @DISK@ GB of disk, not counting the download of an update for an older ISO. A slow drive
+took 18 minutes and 21 GB of disk, not counting the download of an update for an older ISO. A slow drive
 or connection makes it longer.
 
 If it is interrupted, run the same command again. A download continues where it stopped. An

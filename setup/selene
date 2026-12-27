@@ -34,7 +34,7 @@ Before you start:
   - Setup accepts the Windows licence terms for you. It does not activate
     Windows; you need your own licence."""
 UPDATE_NOTICE = """\
-  - Your ISO is older than April 2026, so setup first downloads an update for
+  - Your ISO is from before May 2026, so setup first downloads an update for
     Windows from Microsoft (@SIZE@ GB). While it works, it needs up to
     @SPACE@ GB of free disk space.
 """
@@ -529,7 +529,7 @@ def check_memory(gigabytes):
 
 
 def disk_needed(update):
-    return DISK_NEEDED + (3 * UPDATE["size"] if update else 0)       # the download, a disc made from it, and what it becomes
+    return DISK_NEEDED + (2 * UPDATE["size"] if update else 0)       # the download and a disc made from it
 
 
 def check_disk(directory, update):
@@ -1099,7 +1099,10 @@ def install_drivers(machine, bundle):
                          HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
     if result.returncode == 0:
         result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}{options}; exit $LASTEXITCODE", 900)
+    problems, me = part("problems"), sys.modules[__name__]
     if result.returncode not in (0, 3010 & 255, 3010):
+        if machine.own_key():               # it can say more than a number
+            problems.trusted(me, problems.ask_about_drivers(me, machine))
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
     machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
@@ -1110,10 +1113,9 @@ def install_drivers(machine, bundle):
     machine.wait_reachable()
     if machine.own_key():
         say("Checking Secure Boot and the drivers")
-        problems = part("problems")
-        found = problems.ask_about_drivers(sys.modules[__name__], machine)
-        problems.trusted(sys.modules[__name__], found)
-        problems.memory_integrity(sys.modules[__name__], found)
+        found = problems.ask_about_drivers(me, machine)
+        problems.trusted(me, found)
+        problems.memory_integrity(me, found)
     say("Checking the GPU and Remote Desktop")
     gpu = guest_gpu(machine, 120)
     if not gpu:
