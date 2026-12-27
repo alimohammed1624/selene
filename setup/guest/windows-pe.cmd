@@ -3,7 +3,9 @@ rem Runs in Windows PE, the small Windows on the ISO: puts Windows and, if it ne
 rem the disk, and this VM's policy beside the boot files. Windows only trusts the policy's key if it
 rem is there before Windows starts for the first time, and only from build 26100.8328 on.
 rem Windows PE has no serial port, so progress goes to selene.log on a small USB disk, which
-rem setup/selene reads, with what the programs say in output.txt. The log ends with "selene: done", or "selene: FAILED: " and what went wrong.
+rem setup/selene reads. It ends with "selene: done", or "selene: FAILED: " and what went wrong. What
+rem the programs say goes beside it, into a file for each step, so that no step writes over the
+rem percentages of another.
 set HERE=%~dp0
 set TRIES=0
 :look
@@ -11,11 +13,13 @@ for %%d in (C D E F G H I J K) do (
   if exist %%d:\sources\install.wim set IMAGE=%%d:\sources\install.wim
   if exist %%d:\sources\install.esd set IMAGE=%%d:\sources\install.esd
   if exist %%d:\update.msu set UPDATE=%%d:\update.msu
-  if exist %%d:\selene.log set LOG=%%d:\selene.log& set OUTPUT=%%d:\output.txt
+  if exist %%d:\selene.log set DRIVE=%%d:
 )
 set /a TRIES+=1
-if not defined LOG if %TRIES% lss 30 ping -n 2 127.0.0.1 >nul & goto :look
-if not defined LOG set LOG=nul& set OUTPUT=X:\output.txt
+if not defined DRIVE if %TRIES% lss 30 ping -n 2 127.0.0.1 >nul & goto :look
+if not defined DRIVE set DRIVE=X:
+set LOG=%DRIVE%\selene.log
+set OUTPUT=%DRIVE%\copying.txt
 
 for %%n in (4 3 2 1 0) do (
   (echo select disk %%n& echo detail disk)>X:\look.txt
@@ -31,6 +35,7 @@ set WHAT=Windows could not be copied to the disk. The ISO may be damaged.
 dism /English /Apply-Image /ImageFile:%IMAGE% /Index:@INDEX@ /ApplyDir:W:\ >%OUTPUT% || goto :fail
 
 if not defined UPDATE goto :boot
+set OUTPUT=%DRIVE%\update.txt
 call :say Adding the update to Windows
 set WHAT=The update could not be added to Windows.
 md W:\selene-scratch
@@ -38,6 +43,7 @@ dism /English /Image:W:\ /Add-Package /PackagePath:%UPDATE% /ScratchDir:W:\selen
 rd /s /q W:\selene-scratch
 
 :boot
+set OUTPUT=%DRIVE%\boot.txt
 call :say Preparing the first start
 set WHAT=The boot files could not be written.
 bcdboot W:\Windows /s S: /f UEFI >%OUTPUT% || goto :fail
