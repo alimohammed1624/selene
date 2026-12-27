@@ -748,14 +748,17 @@ and nothing changes for it: neither its QEMU options nor how its drivers are sig
 - **Old cross-signed drivers are refused**, like WinPcap 4.1.3. Windows' own driver policy refuses it too. To allow one, add a rule
   with its certificate or its hash to `policy.xml`, raise `VersionEx`, sign the policy with that VM's KEK and install it with
   `CiTool --update-policy`. We don't: each such rule also lets that driver's known holes in.
-- **Memory integrity gives wrong results.** With it on, the drivers loaded, but the compute test read wrong
-  data from shared memory. The cause is open. An independent check also saw the drivers refused. Setup switches it off, and
+- **Memory integrity must be off.** With it on, Windows refused both drivers in most tries. In one they loaded, and the
+  compute test then read wrong data from shared memory. The cause of either is open. Setup switches it off, and
   `selene check` reports it.
 - **A name lookup failed for some minutes** after one first start. `first-logon.ps1` now waits for it.
 
 ### Not solved
 
 - A policy with another version or other rules for VMs that exist already. It would need `CiTool`, and the KEK that is in their folder.
+- **Reading a file from the disk straight into GPU memory fails** in every VM that setup makes, also older ones.
+  `stress12.exe` shows it: QEMU says "aio failed: Bad address". Setup opens the disk with `cache=none`, and Linux can't
+  read past its cache into memory that belongs to a GPU. With QEMU's default cache, as in `scripts/vm/run.sh`, the test passes.
 - What Windows does when the certificates expire, in 20 years.
 - A later yearly version of Windows (25H2 to 26H2) in such a VM is untested.
 
