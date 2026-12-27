@@ -62,7 +62,8 @@ def say(text, kind="progress"):
     if Output.json:
         emit(kind, text=text.strip())
     else:
-        print(text, flush=True)
+        print(("\n" if detail.open else "") + text, flush=True)
+        detail.open = False
 
 
 def emit(kind, **fields):
@@ -80,12 +81,13 @@ def detail(text, done, total):
         emit("detail", text=text)
     elif sys.stdout.isatty():
         print(f"\r  {text}\033[K", end="\n" if done == total else "", flush=True)
+        detail.open = done != total
     elif tenth != detail.shown:
         print(f"  {text}", flush=True)
     detail.shown = tenth
 
 
-detail.shown = None
+detail.shown, detail.open = None, False
 
 
 def result(text, /, **fields):
@@ -996,8 +998,10 @@ class Activity:
         self.since, self.traffic, self.cpu = time.monotonic(), None, 0
 
     def look(self, machine, drives):
+        if not drives or not (pid := machine.pid()):
+            return
         traffic = [stats[key] for stats in drives.values() for key in ("rd_bytes", "wr_bytes")]
-        fields = Path(f"/proc/{machine.pid()}/stat").read_text().rpartition(")")[2].split()
+        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
         cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
         # An idle Windows takes a few percent of one processor.
         if traffic != self.traffic or cpu - self.cpu > 60:
@@ -1011,7 +1015,11 @@ class Activity:
 
 
 def drive_traffic(machine):
-    return {drive["device"]: drive["stats"] for drive in machine.qmp(("query-blockstats", {})) if drive["device"]}
+    """What each drive has read and written, or nothing if QEMU ends right now."""
+    try:
+        return {drive["device"]: drive["stats"] for drive in machine.qmp(("query-blockstats", {})) if drive["device"]}
+    except (Problem, OSError, ValueError):
+        return {}
 
 
 def watch_copying(machine, report):
@@ -1038,18 +1046,14 @@ def watch_copying(machine, report):
             detail(steps[-1], share, 100)
             if share == 100:                # adding an update counts to 100 more than once
                 earlier, share = percent, 0
-        try:
-            drives = drive_traffic(machine)
-            if not loaded:
-                # Windows Setup is loaded once the disc was read far beyond the boot loader.
-                loaded = bool(steps) or drives["windows"]["rd_bytes"] > 40 << 20
-                if loaded:
-                    report("Starting Windows' installer")
-                else:
-                    press_key(machine, time.monotonic() - begin)
-            activity.look(machine, drives)
-        except (OSError, ValueError, KeyError):         # QEMU ends right now
-            pass
+        if (drives := drive_traffic(machine)) and not loaded:
+            # Windows Setup is loaded once the disc was read far beyond the boot loader.
+            loaded = bool(steps) or drives["windows"]["rd_bytes"] > 40 << 20
+            if loaded and not steps:
+                report("Starting Windows' installer")
+            elif not loaded:
+                press_key(machine, time.monotonic() - begin)
+        activity.look(machine, drives)
         time.sleep(1)
 
 
@@ -1068,8 +1072,7 @@ def watch_first_start(machine, report):
             raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. The next try starts over.", hint="Run the same command again for that.")
         if shown and "restarting" in step and machine.reachable():
             return
-        with contextlib.suppress(OSError, ValueError, KeyError):        # QEMU ends right now
-            activity.look(machine, drive_traffic(machine))
+        activity.look(machine, drive_traffic(machine))
         time.sleep(1)
 
 

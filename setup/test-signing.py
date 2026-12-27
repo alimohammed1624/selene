@@ -123,6 +123,37 @@ def test_progress(machine):
     assert steps == ["Copying", "Adding"] and {value for _, value in percent} == {10.0, 12.5}
 
 
+def test_watching(machine):
+    """Setup follows Windows PE to its end, also when QEMU goes away in the middle of an answer."""
+    said, moments = [], iter([(b"", True), (b"selene: Copying\r\n", True), (b"selene: Copying\r\n 50.0%", True), (b"selene: Copying\r\n 50.0%selene: done\r\n", False)])
+
+    class Fake:
+        on = True
+
+        def path(self, name):
+            return machine.path(name)
+
+        def pid(self):
+            text, self.on = next(moments)
+            machine.path("progress.img").write_bytes(text)
+            return 1 if self.on else None
+
+        def qmp(self, *_commands):
+            raise selene.Problem("QEMU: QEMU closed the connection")
+    real, selene.time.sleep = selene.time.sleep, lambda _seconds: None
+    detail, selene.detail = selene.detail, lambda text, done, _total: said.append((text, done))
+    try:
+        selene.watch_copying(Fake(), said.append)
+        assert said == ["Copying", ("Copying", 50.0)]
+        moments = iter([(b"selene: FAILED: No disk.\r\nError: 112\r\n\r\nThere is not enough space.\r\n", True)])
+        Fake.cut_power = lambda _machine: None
+        assert "No disk.\nError: 112 There is not enough space.\nThe next try" in refused(selene.watch_copying, Fake(), said.append)
+        moments = iter([(b"selene: Copying\r\n", False)])
+        assert "stopped during" in refused(selene.watch_copying, Fake(), said.append)
+    finally:
+        selene.time.sleep, selene.detail = real, detail
+
+
 def test_answer_files(_machine):
     for name in ("autounattend.xml.in", "unattend.xml.in", "windows-pe.cmd"):
         text = selene.fill_in(name, LANGUAGE="en-US", TIMEZONE="Europe/Paris", PASSWORD="a&b<c", INDEX=6, POLICY=signing.POLICY_ID).decode()
