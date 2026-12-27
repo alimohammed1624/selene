@@ -1102,7 +1102,9 @@ def install_drivers(machine, bundle):
     problems, me = part("problems"), sys.modules[__name__]
     if result.returncode not in (0, 3010 & 255, 3010):
         if machine.own_key():               # it can say more than a number
-            problems.trusted(me, problems.ask_about_drivers(me, machine))
+            found = problems.ask_about_drivers(me, machine)
+            problems.memory_integrity(me, found)
+            problems.trusted(me, found)
         raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
     machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
@@ -1114,8 +1116,8 @@ def install_drivers(machine, bundle):
     if machine.own_key():
         say("Checking Secure Boot and the drivers")
         found = problems.ask_about_drivers(me, machine)
-        problems.trusted(me, found)
         problems.memory_integrity(me, found)
+        problems.trusted(me, found)
     say("Checking the GPU and Remote Desktop")
     gpu = guest_gpu(machine, 120)
     if not gpu:

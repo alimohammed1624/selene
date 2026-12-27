@@ -54,6 +54,10 @@ def check(selene, machine, _options):
     selene.say("Looking for problems")
     with ThreadPoolExecutor(4) as pool:
         found = list(pool.map(lambda test: one(selene, *test), tests))
+    if any(entry["name"] == "Memory integrity" and not entry["ok"] for entry in found):
+        for entry in found:                 # an update of the drivers would not help
+            if entry["code"] == "drivers":
+                entry |= {"text": "It doesn't work while memory integrity is on.", "code": None}
     wrong = sum(not entry["ok"] for entry in found)
     if not selene.Output.json:
         for entry in found:
