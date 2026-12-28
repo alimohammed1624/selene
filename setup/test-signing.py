@@ -183,6 +183,7 @@ def test_watching(machine):
 
     class Fake:
         on = True
+        config = {"computer_start": selene.computer_start()}
 
         def path(self, name):
             return machine.path(name)
@@ -204,8 +205,72 @@ def test_watching(machine):
         assert "No disk.\nError: 112 There is not enough space.\nThe next try" in refused(selene.watch_copying, Fake(), said.append)
         moments = iter([(b"selene: Copying\r\n", False)])
         assert "stopped during" in refused(selene.watch_copying, Fake(), said.append)
+        machine.path("qemu.pid").touch()            # QEMU was killed before Windows PE had turned the VM off
+        moments = iter([(b"selene: done\r\n", False)])
+        assert "stopped during" in refused(selene.watch_copying, Fake(), said.append)
+        machine.path("qemu.pid").unlink()
     finally:
         selene.time.sleep, selene.detail = real, detail
+
+
+def test_interruptions(machine):
+    """What an interrupted installation goes on with, and an ISO that was moved."""
+    done = {"stage": "installing", "step": "apply", "computer_start": selene.computer_start()}
+    machine.path("progress.img").write_bytes(b"selene: done\r\n")
+    for change, killed, again in (({}, False, False), ({}, True, True), ({"computer_start": "earlier"}, False, True), ({"step": "first-start"}, False, False), ({"step": "started"}, False, True)):
+        machine.path("config.json").write_text(json.dumps({**done, **change}))
+        machine.path("qemu.pid").unlink(missing_ok=True)
+        if killed:
+            selene.Machine(machine.dir).cut_power()
+        assert selene.starts_over(selene.Machine(machine.dir)) == again, change
+    machine.path("progress.img").write_bytes(b"selene: Copying\r\n")
+    machine.path("config.json").write_text(json.dumps({**done, "iso": str(machine.path("moved.iso"))}))
+    moved = selene.Machine(machine.dir)
+    assert selene.starts_over(moved) and "isn't in its place" in refused(selene.find_iso, moved, None)
+    machine.path("other.iso").write_bytes(b"something")
+    assert "doesn't look like" in refused(selene.find_iso, moved, machine.path("other.iso")) and moved.config["iso"].endswith("moved.iso")
+    selene.find_iso(moved, iso(machine.path("new.iso"), (6, "Windows 11 Pro", "Professional", 26200, 8037)))
+    assert moved.config["iso"].endswith("new.iso") and moved.config["update"] and moved.config["index"] == 6
+    for name in ("config.json", "progress.img", "qemu.pid"):
+        machine.path(name).unlink(missing_ok=True)
+
+
+def test_failed_drivers(machine):
+    """Why the drivers could not be installed is always told, whatever Windows says afterwards."""
+    bundle, sent = machine.path("bundle"), []
+    bundle.mkdir()
+    machine.path("config.json").write_text(json.dumps({"stage": "windows", "signing": "own", "memory": 4, "ssh_port": 1}))
+    signing.make_keys(selene, machine)
+    good = {"secure_boot": True, "test_mode": False, "policy": True, "memory_integrity": False, "drivers": {}}
+    answers = [json.dumps(good), "", json.dumps({**good, "memory_integrity": True})]
+    real = selene.check_bundle, selene.run
+
+    class Fake(selene.Machine):
+        def pid(self):
+            return 1
+
+        def wait_reachable(self):
+            pass
+
+        def ssh(self, command, *_arguments):
+            sent.append(command)
+            installs = "install-drivers.ps1" in command
+            return types.SimpleNamespace(returncode=1 if installs else 0, stdout=answers.pop(0) if "CiTool" in command else "", stderr="There is not enough space on the disk." if installs else "")
+
+    def copy(*command, **options):
+        if command[0] != "scp":
+            return real[1](*command, **options)
+        key = next(path for path in command if str(path).endswith("driver-key.pfx"))
+        sent.append(key.with_suffix(".txt").read_text())
+        return types.SimpleNamespace(returncode=0)
+    selene.check_bundle, selene.run = lambda _bundle: {"version": "1"}, copy
+    try:
+        texts = [refused(selene.install_drivers, Fake(machine.dir), bundle) for _ in range(3)]
+    finally:
+        selene.check_bundle, selene.run = real
+        machine.path("config.json").unlink()
+    assert all("not enough space" in text for text in texts) and "installed." not in texts[0] and "didn't tell" not in texts[1] and "Memory integrity is on" in texts[2]
+    assert len(sent[1]) == 48 and not any(sent[1] in command for command in [*sent[:1], *sent[2:]])       # nobody can read the password in a command
 
 
 def test_answer_files(_machine):

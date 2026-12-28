@@ -196,13 +196,7 @@ impl Setup {
                 let (ui, iso) = (ui.clone(), iso.clone());
                 glib::spawn_future_local(async move {
                     let Some(ui) = ui.upgrade() else { return };
-                    let filter = gtk::FileFilter::new();
-                    filter.set_name(Some("Disc images"));
-                    filter.add_suffix("iso");
-                    let filters = gio::ListStore::from_iter([filter]);
-                    let picker = gtk::FileDialog::builder().title("Choose a Windows 11 ISO").filters(&filters).modal(true).build();
-                    let Ok(file) = picker.open_future(Some(&ui.window)).await else { return };
-                    let Some(path) = file.path() else { return };
+                    let Some(path) = choose_iso(&ui).await else { return };
                     iso_row.set_subtitle(&glib::markup_escape_text(&path.display().to_string()));
                     iso.replace(Some(path));
                     check.set_sensitive(true);
@@ -319,7 +313,9 @@ impl Setup {
             .icon_name(crate::APP_ID)
             .title("The setup isn't finished yet")
             .description(match (vm.stage.as_deref(), vm.power.as_str()) {
-                (Some("installing"), "off") => "Windows wasn't installed completely, so the installation starts again.",
+                (Some("installing"), "off") => {
+                    "Windows isn't installed completely. A download goes on where it stopped, but an installation starts again."
+                }
                 (Some("installing"), _) => "Windows is still installing.",
                 _ => "Windows is installed. Selene's drivers come next.",
             })
@@ -332,6 +328,18 @@ impl Setup {
             }
         });
         page("Set Up Windows", &status, None)
+    }
+
+    /// Continues an unfinished setup with an ISO that the user chooses, as the old one is gone.
+    pub fn continue_with_iso(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        glib::spawn_future_local(async move {
+            let Some(iso) = choose_iso(&ui).await else { return };
+            if !ui.setup.busy() {
+                let place = format!("--dir={}", ui.dir());
+                ui.setup.create(vec!["create".into(), "--yes".into(), format!("--iso={}", iso.display()), place]);
+            }
+        });
     }
 
     fn create(&self, arguments: Vec<String>) {
@@ -359,7 +367,7 @@ impl Setup {
             move |_| {
                 let dialog = adw::AlertDialog::new(
                     Some("Stop the setup?"),
-                    Some("You can continue later. An installation that was cut off starts again from the beginning."),
+                    Some("You can continue later. A download goes on where it stopped, but an installation starts again from the beginning."),
                 );
                 dialog.add_responses(&[("cancel", "Keep Going"), ("stop", "Stop")]);
                 dialog.set_response_appearance("stop", adw::ResponseAppearance::Destructive);
@@ -456,6 +464,15 @@ impl Setup {
             ui.explain("The setup stopped", &failure).await;
         }
     }
+}
+
+async fn choose_iso(ui: &Ui) -> Option<PathBuf> {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Disc images"));
+    filter.add_suffix("iso");
+    let filters = gio::ListStore::from_iter([filter]);
+    let picker = gtk::FileDialog::builder().title("Choose a Windows 11 ISO").filters(&filters).modal(true).build();
+    picker.open_future(Some(&ui.window)).await.ok()?.path()
 }
 
 /// An empty folder is used as it is. In any other one the VM gets its own.

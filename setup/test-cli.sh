@@ -57,6 +57,11 @@ fails selene stream --window; has usage
 sed -i "s|\"firmware\": \\[\\]|\"firmware\": [\"$home/no-firmware\"]|" "$home/one/config.json"
 out=$(moon check --json --dir "$home/one"); has '"code": "missing"'; has "QEMU is missing"; has "no-firmware is missing"; has '"off": true'; python3 -Ic 'import json, sys; assert len(json.loads(sys.argv[1].splitlines()[-1])["checks"]) == 9' "$out"
 out=$(moon check --dir "$home/one"); has "setup/README.md"; has "problems found"
+# Files of the VM that are gone, and a VM that isn't finished yet.
+touch "$home/no-firmware"; out=$(moon check --dir "$home/one"); has "are missing in $home/one: disk.qcow2, vars.fd"
+touch "$home/one/disk.qcow2" "$home/one/vars.fd"; out=$(moon check --dir "$home/one"); has "Firmware: The files that Windows starts with are there"
+rm "$home/one/disk.qcow2" "$home/one/vars.fd"; sed 's/"ready"/"installing"/' "$home/one/config.json" > "$home/config.json"; mkdir "$home/five"; mv "$home/config.json" "$home/five"
+out=$(moon check --json --dir "$home/five"); has "The files that Windows starts with are there"; has '"off": false'
 # Programs and the GPU, as far as that needs no Windows. An unknown VM file is left alone.
 printf '%s\n' '[{"id": "app:n", "name": "Notepad", "kind": "program", "target": "C:\\Windows\\notepad.exe"}, {"id": "app:d", "name": "Draw", "kind": "program", "target": "C:\\Draw\\draw.exe"}]' > "$home/one/apps.json"
 echo '{"app:d": {"files": "in place", "seen": "used"}}' > "$home/one/gpu.json"

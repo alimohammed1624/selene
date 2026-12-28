@@ -329,6 +329,7 @@ class Machine:
         if not self.wait_stopped(10) and (pid := self.pid()):
             os.kill(pid, signal.SIGKILL)
             self.wait_stopped(10)
+        self.path("qemu.pid").touch()       # as QEMU leaves it when it is killed; see copied()
 
     def sync(self):
         """Write the VM's disks to the drive. os.sync() would also wait for what
@@ -789,6 +790,8 @@ def create(machine, options):
         if machine.config["stage"] == "installing" and not machine.own_key():
             raise Problem("An older version of Selene started this setup, and this one installs Windows in another way. Delete this VM, which isn't "
                           "finished, and set Windows up again.", "old-setup", hint=f"To delete it: selene remove --dir {machine.dir}")
+        if machine.config["stage"] == "installing" and starts_over(machine):
+            find_iso(machine, options.iso)
         options.bundle = find_bundle(options)
         check_bundle(options.bundle)
         say(f"Continuing the setup in {machine.dir}")
@@ -963,19 +966,47 @@ def time_zone():
     return name if re.fullmatch(r"[A-Za-z0-9_+/-]+", name) else ""
 
 
+def computer_start():
+    """A name for the time since this computer was started."""
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def copied(machine):
+    """Whether Windows PE did its work and then turned the VM off by itself: QEMU leaves qemu.pid
+    behind if it is killed. What it wrote may be lost if the computer went off since then."""
+    return read_progress(machine)[0][-1:] == ["done"] and not machine.path("qemu.pid").exists() and machine.config.get("computer_start") == computer_start()
+
+
+def starts_over(machine):
+    """Whether an installation that was interrupted has to begin again."""
+    step = machine.config["step"]
+    return not machine.pid() and (step == "started" or step == "apply" and not copied(machine))
+
+
+def find_iso(machine, new):
+    """The ISO can be somewhere else by now, or the user takes another one."""
+    iso = new.expanduser().resolve() if new else Path(machine.config["iso"])
+    if not new and not iso.is_file():
+        raise Problem(f"The Windows ISO isn't in its place any more: {iso}. Put it back or choose it again.", "iso", hint="Name it with --iso PATH.")
+    try:
+        machine.save(iso=str(iso), **check_iso(iso))
+    except Problem as problem:
+        raise Problem(problem.text, "iso", hint="Name another one with --iso PATH.") from None
+
+
 def install_windows(machine, update):
     """Two starts: Windows PE puts Windows on the disk and turns the VM off, then
     Windows starts for the first time and sets itself up."""
     step = machine.config["step"]           # apply, first-start or started
     if machine.pid():
         say("Windows is still installing")
-    elif step == "started" or step == "apply" and read_progress(machine)[0][-1:] != ["done"]:
+    elif starts_over(machine):
         prepare_update(machine, update)
         if machine.path("disk.qcow2").exists():
             say("The last installation was cut off, so Windows installs again from the start")
         prepare_install(machine)
         step = "apply"
-        machine.save(step=step)
+        machine.save(step=step, computer_start=computer_start())
         machine.boot(install=step)
         say("Installing Windows. This takes 20 to 45 minutes and needs no input")
     begin = time.monotonic()
@@ -985,6 +1016,7 @@ def install_windows(machine, update):
 
     if step == "apply":
         watch_copying(machine, report)
+        machine.sync()          # the installation does not wait for the drive
         step = "first-start"
         machine.save(step=step)
     if step == "first-start":
@@ -992,7 +1024,7 @@ def install_windows(machine, update):
             machine.boot(install=step)
         machine.save(step="started")
     watch_first_start(machine, report)
-    machine.sync()              # the installation did not wait for the drive
+    machine.sync()
     machine.save(stage="windows")
     for name in ("answers.iso", "update.iso", "progress.img"):      # the first holds the password
         machine.path(name).unlink(missing_ok=True)
@@ -1045,7 +1077,7 @@ def watch_copying(machine, report):
             if step != "done":
                 report(step.strip())
         if not running:
-            if steps[-1:] == ["done"]:
+            if copied(machine):
                 return
             raise Problem(f"The VM stopped during the installation. QEMU's messages are in {machine.path('qemu.log')}. The next try starts over.", hint="Run the same command again for that.")
         if (now := max((value for _, value in percent - earlier), default=0)) > share:
@@ -1101,21 +1133,19 @@ def install_drivers(machine, bundle):
     result = machine.ssh(f"$ErrorActionPreference='Stop'; Remove-Item -Recurse -Force '{folder}' -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '{folder}' | Out-Null")
     with tempfile.TemporaryDirectory() as scratch:
         extra, options = [], ""
-        if machine.own_key():               # Windows deletes the key as soon as it has signed
-            extra = [Path(scratch, "driver-key.pfx")]
-            options = f" -Key '{folder}/driver-key.pfx' -Password {part('signing').driver_key(sys.modules[__name__], machine, extra[0])}"
+        if machine.own_key():               # Windows deletes both files before it signs anything
+            extra = [Path(scratch, name) for name in ("driver-key.pfx", "driver-key.txt")]
+            # In a file, because other users can read what a command is given, and Windows keeps it in its logs.
+            extra[1].write_text(part("signing").driver_key(sys.modules[__name__], machine, extra[0]))
+            options = f" -Key '{folder}/driver-key.pfx' -Password '{folder}/driver-key.txt'"
         if result.returncode == 0:
             result = run("scp", "-q", "-r", "-P", machine.config["ssh_port"], *machine.ssh_options(), *sorted(bundle.iterdir()), *extra,
                          HERE / "guest/install-drivers.ps1", f"selene@127.0.0.1:{folder}/")
     if result.returncode == 0:
         result = machine.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File '{folder}/install-drivers.ps1' -Memory {machine.config['memory']}{options}; exit $LASTEXITCODE", 900)
-    problems, me = part("problems"), sys.modules[__name__]
     if result.returncode not in (0, 3010 & 255, 3010):
-        if machine.own_key():               # it can say more than a number
-            found = problems.ask_about_drivers(me, machine)
-            problems.memory_integrity(me, found)
-            problems.trusted(me, found)
-        raise Problem(f"The drivers could not be installed:\n{result.stdout.strip()}\n{result.stderr.strip()}")
+        said = [result.stdout.strip(), result.stderr.strip(), untrusted(machine) if result.returncode != 255 else ""]    # 255: no answer
+        raise Problem("\n".join(["The drivers could not be installed:", *filter(None, said)]))
     machine.save(version=manifest["version"], selene_commit=manifest["selene_commit"])      # even if the rest is cut off
     machine.ssh(f"Remove-Item -Recurse -Force '{folder}'")
     say("Restarting Windows")
@@ -1125,9 +1155,8 @@ def install_drivers(machine, bundle):
     machine.wait_reachable()
     if machine.own_key():
         say("Checking Secure Boot and the drivers")
-        found = problems.ask_about_drivers(me, machine)
-        problems.memory_integrity(me, found)
-        problems.trusted(me, found)
+        if wrong := untrusted(machine, installed=True):
+            raise Problem(f"The drivers are installed, but don't work. {wrong}", hint="You can also run the same command again.")
     say("Checking the GPU and Remote Desktop")
     gpu = guest_gpu(machine, 120)
     if not gpu:
@@ -1144,6 +1173,24 @@ def install_drivers(machine, bundle):
     if not rdp_answers(machine):
         raise Problem("Remote Desktop doesn't answer in the VM.", "no-answer")
     machine.save(stage="ready")
+
+
+def untrusted(machine, installed=False):
+    """What keeps Windows from loading a VM's drivers that are signed with its own key, or nothing.
+    Unless they should be installed by now, it is no news that they aren't."""
+    if not machine.own_key():
+        return ""
+    problems, me = part("problems"), sys.modules[__name__]
+    try:
+        found = problems.ask_about_drivers(me, machine)
+        if not installed:
+            found["drivers"].setdefault("Selene", 0)
+        problems.memory_integrity(me, found)
+        problems.trusted(me, found)
+    except Problem as problem:
+        # Without an answer, only a finished installation has nothing else to report.
+        return problem.text if installed or problem.details["code"] != "restart" else ""
+    return ""
 
 
 def guest_gpu(machine, seconds=20):
@@ -2026,7 +2073,7 @@ def settings(machine, options):
 
 
 def update_drivers(machine, options):
-    machine.require("ready")
+    machine.require("ready", "windows")     # in an unfinished VM, this is what is left to do
     machine.lock("update")
     if machine.pid() and machine.config.get("apps_helper"):
         machine.wait_reachable()

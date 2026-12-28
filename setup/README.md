@@ -46,11 +46,11 @@ setup/selene create --iso ~/Downloads/Win11.iso
 
 It asks once, then downloads [Selene's drivers](#drivers), installs Windows, signs and installs the drivers, sets up
 remote access and checks that Windows trusts the drivers and can use your GPU. On our test PC this
-took 15 to 18 minutes and 22 GB of disk, not counting the download of an update for an older ISO. A slow drive
+took 15 to 20 minutes and 22 GB of disk, not counting the download of an update for an older ISO. A slow drive
 or connection makes it longer.
 
 If it is interrupted, run the same command again. A download continues where it stopped. An
-unfinished Windows installation starts over; a finished one is kept, and setup continues with the
+unfinished Windows installation starts over, and if you moved the ISO, name it again with `--iso`; a finished one is kept, and setup continues with the
 drivers.
 
 | Option | Default | |

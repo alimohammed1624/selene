@@ -1,9 +1,10 @@
 # Installs a driver bundle in the VM: signs and installs Selene's display driver
 # and the one that gives unused memory back to Linux, then runs install.ps1 of
 # every other component. Exit code 3010 asks for a restart.
-# Usage: install-drivers.ps1 [-Bundle DIRECTORY] [-Memory GB] [-Key FILE -Password TEXT]
+# Usage: install-drivers.ps1 [-Bundle DIRECTORY] [-Memory GB] [-Key FILE -Password FILE]
 # -Memory is what the VM has after the restart, if that is not what it has now.
-# -Key is the VM's own certificate with its private key. Without it, the VM has to be in test mode.
+# -Key is the VM's own certificate with its private key, and -Password holds what opens it. Both files
+# are deleted. Without them, the VM has to be in test mode.
 param([string]$Bundle = $PSScriptRoot, [int]$Memory, [string]$Key, [string]$Password)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -27,8 +28,8 @@ $work = Join-Path $env:TEMP "selene-drivers-$PID"
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
 if ($Key) {
-    try { $cert = Import-PfxCertificate $Key -CertStoreLocation Cert:\LocalMachine\My -Password (ConvertTo-SecureString $Password -AsPlainText -Force) }
-    finally { Remove-Item $Key }
+    try { $cert = Import-PfxCertificate $Key -CertStoreLocation Cert:\LocalMachine\My -Password (Get-Content $Password | ConvertTo-SecureString -AsPlainText -Force) }
+    finally { Remove-Item $Key, $Password }
 } else {
     $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\LocalMachine\My `
         -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(10)

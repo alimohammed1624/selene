@@ -32,6 +32,7 @@ fn help(code: &str, place: &str) -> Option<Help> {
         "no-vm" => ("choose-vm", None, "Choose a VM…"),
         "disk" => ("folder", None, "Open Its Folder"),
         "old-setup" => ("delete", None, "Delete It…"),
+        "iso" => ("iso", None, "Choose the ISO…"),
         "no-answer" | "qemu" | "freerdp" | "helper" => CHECK,
         _ => return None,
     })

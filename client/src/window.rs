@@ -297,6 +297,7 @@ impl Ui {
         plain("choose-vm", |ui| {
             glib::spawn_future_local(settings::choose_vm(ui.clone()));
         });
+        plain("iso", |ui| ui.setup.continue_with_iso());
         plain("moonlight", |ui| ui.command("Opening Windows in Moonlight", "Moonlight didn't open", &["stream"]));
         plain("windows", |ui| ui.command("Showing open programs", "The programs can't be shown", &["windows"]));
         plain("refresh", |ui| ui.refresh_apps(true));

@@ -25,24 +25,25 @@ try { $secure = Confirm-SecureBootUEFI } catch { $secure = $false }      # firmw
 
 
 def check(selene, machine, _options):
-    machine.require("ready", "windows")
+    machine.require("ready", "windows", "installing")
     config = machine.config
+    installing = config["stage"] == "installing"        # there is no Windows to ask yet
     off = not machine.pid()
     tests = [
         ("Virtualization", "KVM works", selene.check_kvm),
         ("Graphics card", None, lambda: selene.find_gpu(config["render_node"])[1]),
         ("QEMU", "It can share your graphics card", lambda: selene.check_qemu(config["render_node"], machine.own_key())),
         ("Vulkan for virtual machines", "virglrenderer works", selene.check_render_server),
-        ("Firmware", "The files that Windows starts with are there", lambda: firmware(selene, config)),
+        ("Firmware", "The files that Windows starts with are there", lambda: firmware(selene, machine)),
         ("Other programs", "All of them are installed", selene.check_programs),
         ("Single windows", "FreeRDP is installed", lambda: selene.find_freerdp(single=True)),
         ("Disk space", None, lambda: disk(selene, machine)),
     ]
-    if machine.own_key():
+    if machine.own_key() and not installing:
         tests.append(("Keys", "The keys of this VM are there", lambda: keys(selene, machine)))
     if off:
         tests.append(("Memory", "Enough is free to start Windows", lambda: selene.check_memory(config["memory"])))
-    else:
+    elif not installing:
         tests += [
             ("Windows", "It answers", lambda: answers(selene, machine)),
             ("GPU in Windows", None, lambda: gpu(selene, machine)),
@@ -63,9 +64,9 @@ def check(selene, machine, _options):
     if not selene.Output.json:
         for entry in found:
             selene.say(f"{'ok' if entry['ok'] else 'PROBLEM':<8} {entry['name']}: {entry['text']}")
-        if off:
+        if off and not installing:
             selene.say("Windows is off. Start it to check the rest")
-    selene.result("No problems found" if not wrong else f"{wrong} {'problem' if wrong == 1 else 'problems'} found", checks=found, off=off)
+    selene.result("No problems found" if not wrong else f"{wrong} {'problem' if wrong == 1 else 'problems'} found", checks=found, off=off and not installing)
 
 
 def one(selene, name, good, test):
@@ -76,9 +77,16 @@ def one(selene, name, good, test):
         return {"name": name, "ok": False, "text": problem.text if selene.Output.json else str(problem), "code": problem.details["code"]}
 
 
-def firmware(selene, config):
-    if missing := [path for path in (config["firmware"][0],) if not Path(path).is_file()]:
-        raise selene.Problem(f"{missing[0]} is missing. It belongs to the UEFI firmware for virtual machines (OVMF).", "missing", hint=selene.PACKAGES)
+def firmware(selene, machine):
+    code, games = machine.config["firmware"][0], machine.config.get("games_disk")
+    if not Path(code).is_file():
+        raise selene.Problem(f"{code} is missing. It belongs to the UEFI firmware for virtual machines (OVMF).", "missing", hint=selene.PACKAGES)
+    if machine.config["stage"] == "installing":         # setup makes the others
+        return
+    if missing := [name for name in ("disk.qcow2", "vars.fd") if not machine.path(name).is_file()]:
+        raise selene.Problem(f"Files of this VM are missing in {machine.dir}: {', '.join(missing)}. Windows can't start without them. Put them back from your backup.")
+    if games and not Path(games).is_file():
+        raise selene.Problem(f"The disk for games is missing: {games}. Windows can't start without it. If it is on another drive, connect that drive.")
 
 
 def disk(selene, machine):
