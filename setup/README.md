@@ -10,7 +10,7 @@ setup/selene play         # the same for games, with your gamepad
 ```
 
 <p align="center">
-  <img src="assets/play.png" width="760" alt="The Windows 11 desktop in a play session. vulkaninfo names the Radeon 8060S, vkcube is running, and Game Controllers lists an Xbox 360 controller">
+  <img src="assets/play.webp" width="760" alt="The Windows 11 desktop in a play session. A console names the Radeon 8060S and says that Secure Boot is on and test mode is off, and vkcube is running beside it">
 </p>
 
 > [!WARNING]
@@ -73,6 +73,13 @@ Windows runs with **Secure Boot on and test mode off**. It loads Selene's driver
 didn't sign them, because they are signed with a key that belongs to your VM, and the VM's
 firmware vouches for that key. Microsoft made this for companies with their own drivers and calls it
 [custom kernel signers](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/check-dark.png">
+    <img src="assets/check-light.png" width="620" alt="Check for Problems in the Selene window. It says that Windows trusts Selene's drivers, with Secure Boot on and without test mode">
+  </picture>
+</p>
 
 - **Back the VM's folder up as a whole.** The keys are in `keys`. Windows can't use a copy
   of the disk with another VM's keys, and without `keys` you can't update the drivers.
