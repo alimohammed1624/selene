@@ -42,16 +42,34 @@ def certificate(machine, name):
     return base64.b64decode(re.search(r"BEGIN CERTIFICATE-----(.*?)-----END", text, re.DOTALL)[1])
 
 
+def fingerprint(machine):
+    """What tells this VM's driver certificate from that of another VM."""
+    return hashlib.sha256(certificate(machine, "driver")).hexdigest()
+
+
+def damaged(selene, machine, name):
+    """Whether a key and its certificate can't be read or don't belong together."""
+    try:
+        return openssl(selene, "pkey", "-in", keys(machine) / f"{name}.key", "-pubout") != openssl(selene, "x509", "-in", keys(machine) / f"{name}.crt", "-noout", "-pubkey")
+    except selene.Problem:
+        return True
+
+
 def make_keys(selene, machine):
     """The firmware's two keys and the one for drivers, unless the VM has them. The first two
-    never leave this folder. The driver's stays the same, because the policy names it."""
+    never leave this folder. The driver's stays the same, because the policy names it.
+    Only for a VM that Windows isn't installed in yet: it replaces keys that are damaged."""
     folder = keys(machine)
     folder.mkdir(mode=0o700, exist_ok=True)
+    folder.chmod(0o700)
+    settings = folder / "openssl.cnf"               # openssl 1.1.1 and LibreSSL need one with this section
+    settings.write_text("[req]\ndistinguished_name = name\n[name]\n")
     ca = ("basicConstraints=critical,CA:TRUE", "keyUsage=critical,digitalSignature,keyCertSign,cRLSign")
     code = ("basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature", "extendedKeyUsage=codeSigning")
     for name, title in NAMES.items():
         key, crt = folder / f"{name}.key", folder / f"{name}.crt"
-        if key.is_file() and crt.is_file():
+        if key.is_file() and crt.is_file() and not damaged(selene, machine, name):
+            key.chmod(0o600)
             continue
         dates = ["-days", "7300"]
         if b"-not_before" in subprocess.run(["openssl", "req", "-help"], capture_output=True).stderr:
@@ -60,10 +78,11 @@ def make_keys(selene, machine):
             dates = [part for option, days in (("-not_before", -2), ("-not_after", 7300))
                      for part in (option, f"{now + datetime.timedelta(days=days):%Y%m%d%H%M%SZ}")]
         extensions = [part for extension in (code if name == "driver" else ca) for part in ("-addext", extension)]
-        openssl(selene, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-config", os.devnull, "-subj", f"/CN={title}",
+        openssl(selene, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-config", settings, "-subj", f"/CN={title}",
                 "-set_serial", f"0x{secrets.randbits(126) | 1 << 126:x}", *dates, *extensions, "-keyout", f"{key}.new", "-out", crt)
         os.chmod(f"{key}.new", 0o600)
         os.replace(f"{key}.new", key)       # last, so that an interrupted run makes both again
+    settings.unlink()
 
 
 def driver_key(selene, machine, target):
@@ -72,6 +91,9 @@ def driver_key(selene, machine, target):
         if not (keys(machine) / name).is_file():
             raise selene.Problem(f"{keys(machine) / name} is missing. Windows only loads drivers signed with this VM's own key, so put "
                                  "the folder \"keys\" back from your backup.")
+    if damaged(selene, machine, "driver") or machine.config.get("driver_certificate", fingerprint(machine)) != fingerprint(machine):
+        raise selene.Problem(f"The driver key in {keys(machine)} is damaged or belongs to another VM. Windows only loads drivers signed with this "
+                             "VM's own key, so put the folder \"keys\" back from your backup.")
     password = secrets.token_hex(24)
     openssl(selene, "pkcs12", "-export", "-inkey", keys(machine) / "driver.key", "-in", keys(machine) / "driver.crt",
             "-passout", "stdin", "-out", target, data=password.encode() + b"\n")

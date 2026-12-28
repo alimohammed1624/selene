@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create and run a Windows 11 VM that uses your Linux GPU through Selene."""
-import argparse, base64, contextlib, ctypes, datetime, fcntl, hashlib, importlib.util, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
+import argparse, base64, contextlib, ctypes, datetime, errno, fcntl, hashlib, http.client, importlib.util, ipaddress, json, mmap, os, re, secrets, select, shutil, signal, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -213,6 +213,8 @@ class Machine:
             self.save(**changed)
             config = self.config
         code, code_format, _, vars_format = config["firmware"]
+        if self.own_key():
+            vars_format = "raw"                     # whatever the template was: signing.py writes vars.fd like that
         disk = INSTALL_DISK_OPTIONS if install else DISK_OPTIONS
         media = []
         if install == "apply":
@@ -707,7 +709,7 @@ def download(release, path):
         try:
             with urllib.request.urlopen(release["url"], timeout=30) as source, open(path, "wb") as file:
                 shutil.copyfileobj(source, file)
-        except OSError as error:                    # includes every network error
+        except (OSError, http.client.HTTPException) as error:       # includes every network error
             reason = error
             continue
         if hashlib.sha256(path.read_bytes()).hexdigest() == release["sha256"]:
@@ -851,7 +853,9 @@ def download_large(release, path):
                             detail("Downloaded", have, release["size"])
                 if have < release["size"]:
                     raise OSError("the connection ended early")
-            except OSError as error:                    # includes every network error
+            except (OSError, http.client.HTTPException) as error:   # includes every network error
+                if getattr(error, "errno", None) == errno.ENOSPC:
+                    raise Problem(f"The drive with {path.parent} is full. Free {size(release['size'] - have)} or more and try again. The download goes on where it stopped.", "disk") from None
                 failures += 1
                 if failures == 10:
                     raise Problem(f"The download from Microsoft stopped: {error}. Check your internet connection and try again. It goes on where it stopped.", "download") from None
@@ -863,9 +867,11 @@ def download_large(release, path):
     raise Problem("The download from Microsoft isn't the expected file. Try again later.", "download")
 
 
-def make_disc(target, name, *sources):
+def make_disc(target, name, source, inside=""):
+    """An ISO with the contents of a folder, or with a file under the name inside."""
+    source = str(source).replace("\\", "\\\\").replace("=", "\\=")
     tool = ["xorriso", "-as", "mkisofs"] if iso_tool() == "xorriso" else [iso_tool()]
-    made = run(*tool, "-quiet", "-iso-level", "3", "-J", "-r", "-V", name, "-graft-points", "-o", target, *sources)
+    made = run(*tool, "-quiet", "-iso-level", "3", "-J", "-r", "-V", name, "-graft-points", "-o", target, f"{inside or '/'}={source}")
     if made.returncode:
         raise Problem(f"The disc {target.name} could not be made: {made.stderr.strip()}")
 
@@ -886,7 +892,7 @@ def prepare_update(machine, given):
         say(f"Downloading an update for Windows from Microsoft ({UPDATE['size'] / 1e9:.1f} GB)")
         download_large(UPDATE, file)
     new = machine.path("update.iso.new")
-    make_disc(new, "UPDATE", f"update.msu={str(file).replace(chr(92), chr(92) * 2).replace('=', chr(92) + '=')}")
+    make_disc(new, "UPDATE", file, "update.msu")
     new.replace(disc)
     machine.path("update.msu").unlink(missing_ok=True)
 
@@ -927,6 +933,7 @@ def prepare_install(machine):
         machine.path(name).unlink(missing_ok=True)
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "selene", "-f", machine.path("id"), check=True)
     signing.make_keys(sys.modules[__name__], machine)
+    machine.save(driver_certificate=signing.fingerprint(machine))
     answers = machine.path("answers")
     shutil.rmtree(answers, ignore_errors=True)
     answers.mkdir()
@@ -2036,7 +2043,7 @@ def remove(machine, options):
     if not options.list:
         machine.lock()
     names = ["disk.qcow2", "vars.fd", "vars.new", "answers.iso", "update.iso", "update.iso.new", "update.msu", "update.msu.part", "progress.img",
-             *(f"keys/{name}.{kind}" for name in ("pk", "kek", "driver") for kind in ("key", "crt", "key.new")), "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
+             *(f"keys/{name}.{kind}" for name in ("pk", "kek", "driver") for kind in ("key", "crt", "key.new")), "keys/openssl.cnf", "password", "id", "id.pub", "known_hosts", "serial.log", "qemu.log", "qemu.pid",
              "qmp.sock", "gamepad.sock", "gamepad.hold", *(f"gamepad{n}.{kind}" for n in (2, 3, 4) for kind in ("sock", "hold")), "mouse.sock", "screen.png", "session", "session.log", "stream.log", "apps.json", "added.json", "gpu.json", "lock", "config.lock", "helper.lock", "config.json.new", "config.json"]
     present = [machine.path(name) for name in names if os.path.lexists(machine.path(name))]
     icons = [path for path in machine.path("icons").glob("*.png") if re.fullmatch(r"[0-9a-f]{24}\.png", path.name)]

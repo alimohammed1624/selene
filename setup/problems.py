@@ -113,6 +113,11 @@ def keys(selene, machine):
     folder = machine.path("keys")
     if missing := [name for name in ("driver.key", "driver.crt", "kek.key", "kek.crt", "pk.key", "pk.crt") if not (folder / name).is_file()]:
         raise selene.Problem(f"{', '.join(missing)} is missing in {folder}. Without this VM's own keys, its drivers can't be updated. Put them back from your backup.")
+    signing = selene.part("signing")
+    if wrong := [name for name in signing.NAMES if signing.damaged(selene, machine, name)]:
+        raise selene.Problem(f"In {folder}, these keys are damaged or don't match their certificates: {', '.join(wrong)}. Without this VM's own keys, its drivers can't be updated. Put them back from your backup.")
+    if machine.config.get("driver_certificate", signing.fingerprint(machine)) != signing.fingerprint(machine):
+        raise selene.Problem(f"The driver key in {folder} belongs to another VM, so Windows would refuse updated drivers. Put this VM's own keys back from your backup.")
 
 
 def ask_about_drivers(selene, machine):

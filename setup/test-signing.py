@@ -50,6 +50,60 @@ def test_keys_and_policy(machine):
     (folder / "away").rename(folder / "driver.key")
     problems.keys(selene, machine)
 
+    # Damaged keys and those of another VM are noticed, and replaced only before Windows is installed.
+    (folder / "driver.key").write_text("garbage")
+    assert "damaged" in refused(problems.keys, selene, machine) and "damaged" in refused(signing.driver_key, selene, machine, machine.path("driver.pfx"))
+    (folder / "driver.key").write_bytes(before["driver.key"])
+    machine.config["driver_certificate"] = "that of another VM"
+    assert "another VM" in refused(problems.keys, selene, machine) and "another VM" in refused(signing.driver_key, selene, machine, machine.path("driver.pfx"))
+    del machine.config["driver_certificate"]
+    (folder / "kek.crt").write_text("garbage")
+    (folder / "driver.key").chmod(0o644)
+    signing.make_keys(selene, machine)
+    problems.keys(selene, machine)
+    assert (folder / "driver.key").read_bytes() == before["driver.key"] and (folder / "driver.key").stat().st_mode & 0o777 == 0o600
+    assert (folder / "kek.key").read_bytes() != before["kek.key"] and not (folder / "openssl.cnf").exists()
+
+
+def test_discs(machine):
+    """Folders may have any name."""
+    folder = machine.path("a=b, c\\d 'ü'")
+    folder.mkdir()
+    (folder / "file.txt").write_text("text")
+    for source, inside in ((folder, ""), (folder / "file.txt", "file.txt")):
+        selene.make_disc(folder / "made.iso", "NAME", source, inside)
+        assert b"FILE.TXT" in (folder / "made.iso").read_bytes()
+        (folder / "made.iso").unlink()
+
+
+def test_downloads(machine):
+    """A full drive ends a download at once, and a server that talks nonsense is asked again."""
+    class Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            pass
+
+        def read(self, _size):
+            raise OSError(28, "No space left on device")
+    release, waits = {"url": "https://example.invalid/", "size": 9, "sha256": ""}, []
+    real = selene.urllib.request.urlopen, selene.time.sleep
+    selene.time.sleep = waits.append
+
+    def nonsense(*_arguments, **_options):
+        raise selene.http.client.BadStatusLine("nonsense")
+    try:
+        selene.urllib.request.urlopen = lambda *_arguments, **_options: Answer()
+        assert "is full" in refused(selene.download_large, release, machine.path("big")) and not waits
+        selene.urllib.request.urlopen = nonsense
+        assert "nonsense" in refused(selene.download_large, release, machine.path("big")) and len(waits) == 9
+        assert "nonsense" in refused(selene.download, release, machine.path("small"))
+    finally:
+        selene.urllib.request.urlopen, selene.time.sleep = real
+
 
 def empty_store(size=0x84000, area=0x40000):
     """An empty variable store as edk2 makes it."""
@@ -183,7 +237,7 @@ def test_starts(machine):
 
         def poll(self):
             return None
-    settings = {"stage": "ready", "firmware": ["code", "raw", "vars", "raw"], "memory": 1, "cpus": 2, "resolution": [800, 600], "hostmem": 256,
+    settings = {"stage": "ready", "firmware": ["code", "qcow2", "vars", "qcow2"], "memory": 1, "cpus": 2, "resolution": [800, 600], "hostmem": 256,
                 "render_node": "node", "rdp_listen": "127.0.0.1", "games_disk": "/games.qcow2", "iso": "/w.iso", "update": True}
     real, selene.subprocess.Popen = selene.subprocess.Popen, Process
     selene.Machine.qmp = lambda *_arguments: None
@@ -196,9 +250,10 @@ def test_starts(machine):
     finally:
         selene.subprocess.Popen = real
     old, new, apply, first = (" ".join(command) for command in seen)
-    assert "smm=off" in old and "secure" not in old and "usb-storage" not in old
+    assert "smm=off" in old and "secure" not in old and "usb-storage" not in old and "format=qcow2,file=" in old
     for command in (new, apply, first):
         assert "smm=on" in command and "driver=cfi.pflash01,property=secure,value=on" in command
+        assert "if=pflash,format=qcow2,readonly=on" in command and "if=pflash,format=raw,file=" in command      # Fedora and openSUSE
     assert all(word in apply for word in ("answers.iso", "update.iso", "progress.img")) and "games" not in apply
     assert "answers.iso" not in first and "games" in first and "cache=unsafe" in first and "cache=unsafe" not in new
 
