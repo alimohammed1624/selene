@@ -36,6 +36,7 @@ case ${1:-build} in
     # The About window shows this version.
     own=v$(sed -n '0,/^version = /s/^version = "\(.*\)"/\1/p' Cargo.toml)
     [[ $tag == "$own" ]] || { echo "client/Cargo.toml says $own, not $tag. Change its version, run client/build.sh and commit both, or name the release $own." >&2; exit 1; }
+    licenses | cmp - LICENSES.txt || { echo "LICENSES.txt is out of date. Run: client/build.sh licenses" >&2; exit 1; }
     build
     # Ubuntu 24.04 is the oldest system it should run on. It has glibc 2.39.
     newest=$(objdump -T "$root/build/client/selene-client" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
